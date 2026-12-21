@@ -1,0 +1,186 @@
+#!/system/bin/sh
+# Sourced by box.iptables under its lock. The Android netd tables stay untouched.
+# TPROXY and TUN are mutually exclusive. MIXED uses IPv4/IPv6 REDIRECT for TCP.
+sc_table=2025
+sc_mark=16777216/16777216
+
+use_tun() {
+    [ "$proxy_mode" = core ] || [ "$proxy_method" = TUN ] || [ "$proxy_method" = MIXED ]
+}
+sc_ips() {
+    # Dynamic addresses are host exceptions, not arbitrary prefixes. Keep connected
+    # LANs already listed in box.config. A /10 from cellular must not swallow peers.
+    case "$1" in
+        4) "$SYS_IP" -4 a 2>/dev/null | awk '$1=="inet" {split($2,a,"/"); if (a[1]!~/^127\./) print a[1]"/32"}' ;;
+        6) "$SYS_IP" -6 a 2>/dev/null | awk '$1=="inet6" {split($2,a,"/"); if (a[1]!~/^(fe80|::1$)/) print a[1]"/128"}' ;;
+    esac
+}
+sc_ipt() { "$sc_cmd" -w 10 -t "$sc_kind" "$@"; }
+sc_output_policy() {
+    local proto="$1" appid group no_uid
+    shift
+    if [ "$proxy_mode" = whitelist ]; then
+        for appid in "${uid_list[@]}"; do
+            sc_ipt -A "$sc_local" -p "$proto" -m owner --uid-owner "$appid" "$@" || return 1
+        done
+        for group in "${gid_list[@]}"; do
+            sc_ipt -A "$sc_local" -p "$proto" -m owner --gid-owner "$group" "$@" || return 1
+        done
+    else
+        sc_ipt -A "$sc_local" -p "$proto" "$@" || return 1
+    fi
+    return 0
+}
+sc_base_rules() {
+    local net addr ap ifname appid group port
+    sc_ipt -N "$sc_local" && sc_ipt -N "$sc_pre" || return 1
+    sc_ipt -A "$sc_local" -m owner --uid-owner "$box_user" --gid-owner "$box_group" -j RETURN || return 1
+    for ifname in "${ignore_out_list[@]}"; do
+        sc_ipt -A "$sc_local" -o "$ifname" -j RETURN || return 1
+    done
+    if [ "$proxy_mode" != whitelist ]; then
+        for appid in "${uid_list[@]}"; do
+            sc_ipt -A "$sc_local" -m owner --uid-owner "$appid" -j RETURN || return 1
+        done
+        for group in "${gid_list[@]}"; do
+            sc_ipt -A "$sc_local" -m owner --gid-owner "$group" -j RETURN || return 1
+        done
+    fi
+    if [ "$bypass_ike_natt" = true ]; then
+        for port in "${bypass_ike_natt_ports[@]}"; do
+            sc_ipt -A "$sc_local" -p udp --dport "$port" -j RETURN || return 1
+        done
+    fi
+    # Limit PREROUTING to tethered clients. Never route the core's replies back into TUN.
+    sc_ipt -A "$sc_pre" -i "$tun_device" -j RETURN || return 1
+    sc_ipt -A "$sc_pre" -m conntrack --ctdir REPLY -j RETURN || return 1
+    # Per-family exemption chains can be refreshed by net.inotify without rebuilding rules.
+    sc_ipt -N "$sc_lan" || return 1
+    for net in "${sc_nets[@]}" $(sc_ips "$sc_family"); do
+        sc_ipt -A "$sc_lan" -d "$net" -j ACCEPT || return 1
+    done
+    return 0
+}
+sc_attach() {
+    sc_ipt -I PREROUTING 1 -j "$sc_pre" && sc_ipt -I OUTPUT 1 -j "$sc_local"
+}
+sc_tun_family() {
+    local sc_family="$1" sc_kind=mangle sc_cmd="$SYS_IPTABLES"
+    local sc_local=SC_TUN_OUT sc_pre=SC_TUN_PRE sc_lan=SC_TUN_LAN
+    local proto ap protocols="tcp udp" sc_nets
+    sc_nets=("${intranet[@]}")
+    if [ "$sc_family" = 6 ]; then
+        sc_cmd="$SYS_IP6TABLES"
+        sc_nets=("${intranet6[@]}")
+    fi
+    if [ "$proxy_method" = MIXED ] && [ "$proxy_mode" != core ]; then protocols=udp; fi
+    sc_base_rules || return 1
+    # Capture DNS before RFC1918 exceptions, including a LAN gateway as resolver.
+    for proto in $protocols; do
+        sc_output_policy "$proto" --dport 53 -j MARK --set-xmark "$sc_mark" || return 1
+        if [ "$enable_ap_proxy" = true ]; then
+            for ap in "${ap_list[@]}"; do
+                sc_ipt -A "$sc_pre" -i "$ap" -p "$proto" --dport 53 -j MARK --set-xmark "$sc_mark" || return 1
+            done
+        fi
+    done
+    for chain in "$sc_local" "$sc_pre"; do
+        sc_ipt -A "$chain" -m mark --mark "$sc_mark" -j RETURN || return 1
+        sc_ipt -A "$chain" -j "$sc_lan" || return 1
+    done
+    for proto in $protocols; do
+        sc_output_policy "$proto" -j MARK --set-xmark "$sc_mark" || return 1
+        if [ "$enable_ap_proxy" = true ]; then
+            for ap in "${ap_list[@]}"; do
+                sc_ipt -A "$sc_pre" -i "$ap" -p "$proto" -j MARK --set-xmark "$sc_mark" || return 1
+            done
+        fi
+    done
+    "$SYS_IP" "-$sc_family" route add default dev "$tun_device" table "$sc_table" || return 1
+    "$SYS_IP" "-$sc_family" rule add fwmark "$sc_mark" lookup "$sc_table" pref "$sc_table" || return 1
+    if [ "$enable_ap_proxy" = true ]; then
+        "$SYS_IP" "-$sc_family" rule add iif "$tun_device" lookup main suppress_prefixlength 0 pref 2026 || return 1
+        "$SYS_IP" "-$sc_family" rule add iif "$tun_device" lookup 97 pref 2027 || return 1
+        "$sc_cmd" -w 10 -I FORWARD -o "$tun_device" -j ACCEPT || return 1
+        "$sc_cmd" -w 10 -I FORWARD -i "$tun_device" -j ACCEPT || return 1
+    fi
+    sc_attach
+}
+sc_redirect6() {
+    [ "$ipv6" = enable ] || return 0
+    local sc_family=6 sc_cmd="$SYS_IP6TABLES" sc_kind=nat
+    local sc_local=SC_RED_OUT sc_pre=SC_RED_PRE sc_lan=SC_RED_LAN sc_nets ap
+    sc_nets=("${intranet6[@]}")
+    sc_base_rules || return 1
+    for chain in "$sc_local" "$sc_pre"; do
+        sc_ipt -A "$chain" -j "$sc_lan" || return 1
+    done
+    sc_output_policy tcp -j REDIRECT --to-ports "$redir_port" || return 1
+    if [ "$enable_ap_proxy" = true ]; then
+        for ap in "${ap_list[@]}"; do
+            sc_ipt -A "$sc_pre" -i "$ap" -p tcp -j REDIRECT --to-ports "$redir_port" || return 1
+        done
+    fi
+    sc_attach
+}
+tun_forward_enable() {
+    use_tun || return 0
+    local mtu magic
+    read -r mtu magic < "$run_path/network" || return 1
+    case "$mtu" in ''|*[!0-9]*) return 1 ;; esac
+    wait_tun_device || return 1
+    "$SYS_IP" link set dev "$tun_device" mtu "$mtu" up || return 1
+    "$SYS_IP" -4 addr replace 198.18.0.1/30 dev "$tun_device" || return 1
+    printf '%s\n' "$tun_device" > "$state_dir/tun.name"
+    sc_tun_family 4 || return 1
+    if [ "$ipv6" = enable ]; then
+        "$SYS_IP" -6 addr replace fdfe:dcba:9876::1/126 dev "$tun_device" nodad || return 1
+        sc_tun_family 6 || return 1
+    fi
+    return 0
+}
+sc_drop_chains() {
+    local sc_kind="$1" prefix="$2" suffix
+    while sc_ipt -D OUTPUT -j "${prefix}_OUT" 2>/dev/null; do :; done
+    while sc_ipt -D PREROUTING -j "${prefix}_PRE" 2>/dev/null; do :; done
+    for suffix in OUT PRE LAN; do
+        sc_ipt -F "${prefix}_$suffix" 2>/dev/null
+        sc_ipt -X "${prefix}_$suffix" 2>/dev/null
+    done
+    return 0
+}
+tun_forward_disable() {
+    local f sc_cmd dev
+    dev=$(cat "$state_dir/tun.name" 2>/dev/null)
+    for f in 4 6; do
+        sc_cmd="$SYS_IPTABLES"
+        [ "$f" = 4 ] || sc_cmd="$SYS_IP6TABLES"
+        sc_drop_chains mangle SC_TUN
+        [ "$f" = 4 ] || sc_drop_chains nat SC_RED
+        [ -n "$dev" ] || continue
+        while "$SYS_IP" "-$f" rule del fwmark "$sc_mark" lookup "$sc_table" pref "$sc_table" 2>/dev/null; do :; done
+        "$SYS_IP" "-$f" route del default dev "$dev" table "$sc_table" 2>/dev/null
+        "$SYS_IP" "-$f" rule del iif "$dev" lookup main suppress_prefixlength 0 pref 2026 2>/dev/null
+        "$SYS_IP" "-$f" rule del iif "$dev" lookup 97 pref 2027 2>/dev/null
+        while "$sc_cmd" -w 10 -D FORWARD -o "$dev" -j ACCEPT 2>/dev/null; do :; done
+        while "$sc_cmd" -w 10 -D FORWARD -i "$dev" -j ACCEPT 2>/dev/null; do :; done
+    done
+    rm -f "$state_dir/tun.name"
+    return 0
+}
+sc_tun_check() {
+    local f cmd
+    [ -e "/sys/class/net/$tun_device" ] || return 1
+    for f in 4 6; do
+        cmd="$SYS_IPTABLES"
+        if [ "$f" = 6 ]; then [ "$ipv6" = enable ] || continue; cmd="$SYS_IP6TABLES"; fi
+        "$SYS_IP" "-$f" rule show | grep -q "^$sc_table:.*fwmark 0x1000000/0x1000000 lookup $sc_table" || return 1
+        "$SYS_IP" "-$f" route show table "$sc_table" | grep -q "default dev $tun_device" || return 1
+        check_hook "$cmd" mangle OUTPUT SC_TUN_OUT && check_hook "$cmd" mangle PREROUTING SC_TUN_PRE || return 1
+        if [ "$enable_ap_proxy" = true ]; then
+            check_rule "$cmd" filter FORWARD -i "$tun_device" -j ACCEPT || return 1
+            check_rule "$cmd" filter FORWARD -o "$tun_device" -j ACCEPT || return 1
+        fi
+    done
+    return 0
+}

@@ -98,19 +98,84 @@ index c035027..8fd359e 100644
              eprintln!(
                  "[ERROR] {}: {err}; running the built-in default",
                  source.display()
+diff --git a/crates/config/src/keys.rs b/crates/config/src/keys.rs
+index 50a21ca..337bbce 100644
+--- a/crates/config/src/keys.rs
++++ b/crates/config/src/keys.rs
+@@ -65,7 +65,14 @@ pub const TUN: Tiers = tiers(TUN_T0, TUN_T1, TUN_T2, TUN_INERT);
+ pub const SNIFFER: Tiers = tiers(SNIFFER_T0, SNIFFER_T1, SNIFFER_T2, &[]);
+ pub const NTP: Tiers = tiers(NTP_KEYS, &[], &[], &[]);
+ pub const MESH: Tiers = tiers(&[], &["tailscale"], &[], &[]);
+-pub const MESH_TAILSCALE: Tiers = tiers(&[], MESH_TAILSCALE_KEYS, &[], &[]);
++// Standalone Android's supervisor supplies this switch when it starts the core.
++const ROOT_DNS: &[&str] =
++    if cfg!(target_os = "android") && option_env!("CONCORD_ANDROID_ROOT").is_some() {
++        &["magic-dns"]
++    } else {
++        &[]
++    };
++pub const MESH_TAILSCALE: Tiers = tiers(ROOT_DNS, MESH_TAILSCALE_KEYS, &[], &[]);
+ pub const GEOX: Tiers = tiers(GEOX_KEYS, &[], &[], GEOX_INERT);
+ pub const PROFILE: Tiers = tiers(
+     &["store-fake-ip", "store-selected"],
+diff --git a/crates/config/src/mesh.rs b/crates/config/src/mesh.rs
+index 1df6ae4..514ed33 100644
+--- a/crates/config/src/mesh.rs
++++ b/crates/config/src/mesh.rs
+@@ -158,6 +158,9 @@ fn names_a_server(url: &str) -> bool {
+ 
+ impl TailscaleMesh {
+     fn read(f: &mut Fields<'_>) -> Result<TailscaleMesh> {
++        if cfg!(target_os = "android") && option_env!("CONCORD_ANDROID_ROOT").is_some() {
++            f.boolean("magic-dns")?;
++        }
+         let mesh = TailscaleMesh {
+             hostname: f.string("hostname")?,
+             auth_key: f.string("auth-key")?,
 diff --git a/crates/engine/src/ops.rs b/crates/engine/src/ops.rs
-index 99252a2..d38bb95 100644
+index 99252a2..2f14ba7 100644
 --- a/crates/engine/src/ops.rs
 +++ b/crates/engine/src/ops.rs
-@@ -153,6 +153,26 @@ async fn checked<T: Send + 'static>(
+@@ -153,6 +153,57 @@ async fn checked<T: Send + 'static>(
          let (raw, composed) = profile_raw(&scope, &path, &bytes, staged)?;
          let kept = keep(&raw);
          let (profile, _) = apply::load(raw, &context).map_err(unloaded(staged && composed))?;
 +        // This executable owns its profile. Check the profile's peer table before
 +        // stopping the last working service, including while the tailnet is off.
 +        if cfg!(target_os = "android") && option_env!("CONCORD_ANDROID_ROOT").is_some() {
-+            profile.mesh.inbound_ports().map_err(Failure::Config)?;
++            let ports = profile.mesh.inbound_ports().map_err(Failure::Config)?;
 +            if let Some(ts) = &profile.mesh.tailscale {
++                let mut held =
++                    concord_inbound::held_ports(&apply::listen_spec(&profile.general), &[]);
++                for (key, value, udp) in [
++                    (
++                        "external-controller",
++                        &profile.general.external_controller,
++                        false,
++                    ),
++                    ("dns.listen", &profile.dns.listen, true),
++                ] {
++                    if let Some((_, number)) = value.rsplit_once(':')
++                        && let Ok(port) = number.parse()
++                    {
++                        held.push(concord_inbound::HeldPort {
++                            label: key.into(),
++                            port,
++                            tcp: true,
++                            udp,
++                        });
++                    }
++                }
++                for h in held {
++                    if (h.tcp && ports.tcp.contains(&h.port))
++                        || (h.udp && ports.udp.contains(&h.port))
++                    {
++                        return Err(Failure::Config(concord_config::ConfigError::new(format!(
++                            "mesh.tailscale.inbound: port {} is held by {}",
++                            h.port, h.label
++                        ))));
++                    }
++                }
 +                let dir = if ts.state_dir.is_empty() {
 +                    "tailscale"
 +                } else {

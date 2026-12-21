@@ -1,33 +1,34 @@
 #!/system/bin/sh
-
+# One flock shared by the UI, startup, recovery and the two inotify handlers.
+# A direct child may use the parent's lock; a dead owner cannot strand a lock.
 service_lock() {
-    local timeout="${1:-30}" waited=0 lockdir="${state_dir}/service.lock.d" owner=""
-    while ! mkdir "${lockdir}" 2>/dev/null; do
-        if [ -f "${lockdir}/pid" ]; then
-            owner=$(cat "${lockdir}/pid" 2>/dev/null)
-            if [ -z "${owner}" ] || [ ! -d "/proc/${owner}" ] || \
-               ! tr '\0' ' ' < "/proc/${owner}/cmdline" 2>/dev/null | grep -qE 'box.inotify|ctr.inotify'; then
-                rm -rf "${lockdir}" 2>/dev/null
-                continue
-            fi
-        elif [ "${waited}" -ge 2 ]; then
-            rm -rf "${lockdir}" 2>/dev/null
-            continue
-        fi
-        if [ "${timeout}" -le 0 ] || [ "${waited}" -ge "${timeout}" ]; then
-            return 1
-        fi
+    local max_wait="${1:-30}" waited=0
+    if [ "${SC_LOCK_OWNER:-}" = "$PPID" ] &&
+       [ "$(cat "$state_dir/service.lock.pid" 2>/dev/null)" = "$PPID" ]; then
+        service_lock_owner=borrowed
+        return 0
+    fi
+    /system/bin/mkdir -p "$state_dir" || return 1
+    chmod 700 "$state_dir" || return 1
+    exec 9>"$state_dir/service.lock" || return 1
+    # mksh marks descriptors above 2 close-on-exec. Duplicate the same open
+    # file description onto stdin just for flock. The shell still owns fd 9.
+    while ! "$box_path/bin/busybox" flock -n 0 <&9; do
+        if [ "$waited" -ge "$max_wait" ]; then exec 9>&-; return 1; fi
         sleep 1
-        waited=$((waited + 1))
+        waited=$((waited+1))
     done
-    echo $$ > "${lockdir}/pid" 2>/dev/null
+    export SC_LOCK_OWNER=$$
     service_lock_owner=$$
-    return 0
+    echo "$$" > "$state_dir/service.lock.pid"
 }
 
 service_unlock() {
     if [ "${service_lock_owner:-}" = "$$" ]; then
-        rm -rf "${state_dir}/service.lock.d" 2>/dev/null
+        rm -f "$state_dir/service.lock.pid"
+        "$box_path/bin/busybox" flock -u 0 <&9
+        exec 9>&-
+        unset SC_LOCK_OWNER
     fi
     service_lock_owner=""
 }

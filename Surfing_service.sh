@@ -10,6 +10,7 @@ if [ "${1:-}" != "--now" ] && [ -f /dev/.surf_svc_boot ]; then
 fi
 : > /dev/.surf_svc_boot
 
+umask 077
 export PATH="/data/adb/box_bll/bin:$PATH"
 
 BASE_MODULES_DIR="/data/adb/modules"
@@ -35,7 +36,7 @@ SYSTEM_HOSTS="/system/etc/hosts"
 chmod 700 "$state_dir" 2>/dev/null
 [ -w "$state_dir" ] || echo "状态目录不可写: $state_dir" >&2
 
-if [ -f "$HOSTS_FILE" ]; then
+if [ -f "$HOSTS_FILE" ] && [ ! -f "$box_path/no-hosts" ]; then
     mount -o bind "$HOSTS_FILE" "$SYSTEM_HOSTS" 2>/dev/null
 fi
 
@@ -62,36 +63,3 @@ done
 safe_inotifyd "${SCRIPTS_DIR}/net.inotify" "$NET_DIR"
 safe_inotifyd "${SCRIPTS_DIR}/ctr.inotify" "$CTR_FILE"
 ) &
-
-delete_op_coloros16_fw_rules() {
-    brand=$(getprop ro.product.brand | tr '[:upper:]' '[:lower:]')
-    case "$brand" in
-        oppo|oneplus|realme|oplus)
-            ;;
-        *)
-            return 0
-            ;;
-    esac
-
-    sleep 120
-
-    CHAINS="fw_INPUT fw_OUTPUT"
-    PROTOS="ipv4 ipv6"
-    for proto in $PROTOS; do
-        [ "$proto" = "ipv4" ] && cmd="iptables" || cmd="ip6tables"
-        
-        for chain in $CHAINS; do
-            $cmd -t filter -nL "$chain" >/dev/null 2>&1 || continue
-            lines=$($cmd -t filter -nL "$chain" --line-numbers \
-                    | grep "REJECT" \
-                    | awk '{print $1}' \
-                    | sort -rn)
-            for line in $lines; do
-                [ -n "$line" ] && [ "$line" -gt 0 ] || continue
-                $cmd -t filter -D "$chain" "$line" 2>/dev/null
-            done
-        done
-    done
-}
-
-delete_op_coloros16_fw_rules &

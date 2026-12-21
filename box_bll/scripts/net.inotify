@@ -54,15 +54,7 @@ clear_links() {
     fi
     echo "$now_ts" > "$LINKCLEAR_LOCK"
 
-    local PORT=$(awk '/^[[:space:]]*external-controller:/ {gsub(/#.*/, ""); sub(/.*:/, ""); gsub(/[[:space:]"'\''\r\n\t]/, ""); print; exit}' "$CLASH_CONFIG")
-    local RAW_SECRET=$(awk -F'[:#]' '/^[[:space:]]*secret:/ {gsub(/[[:space:]"\r\n\t]/, "", $2); print $2; exit}' "$CLASH_CONFIG")
-    {
-        if [ -n "$RAW_SECRET" ]; then
-            curl -s -H "Authorization: Bearer $RAW_SECRET" -X DELETE "http://127.0.0.1:${PORT}/connections"
-        else
-            curl -s -X DELETE "http://127.0.0.1:${PORT}/connections"
-        fi
-    } >/dev/null 2>&1
+    "$box_path/bin/scctl" clear_connections >/dev/null 2>&1
 }
 
 rules_add() {

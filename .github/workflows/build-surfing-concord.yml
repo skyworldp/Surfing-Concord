@@ -55,7 +55,12 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET" --component rustfmt
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libclang-dev ninja-build
+          sudo apt-get install -y -qq libclang-dev ninja-build mksh
+      - name: Check Android shell syntax
+        run: |
+          for script in *.sh box_bll/scripts/*; do
+            mksh -n "$script"
+          done
       - name: Cache paired core and library
         id: core
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -73,6 +78,12 @@ jobs:
           cp -a build/pair/. dist/
           (cd dist && sha256sum -c tsnet.sha256 && sha256sum concord libconcord_tsnet.so > SHA256SUMS)
           bash ci/check-elf.sh dist/concord dist/libconcord_tsnet.so
+      - name: Test and cross compile the Android WebUI bridge
+        run: bash ci/build-bridge.sh
+      - name: Assemble and verify flashable module
+        run: |
+          python3 ci/package.py
+          (cd dist && sha256sum -c SHA256SUMS)
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

@@ -11,16 +11,7 @@ source "${scripts_dir}/box.config"
 /system/bin/mkdir -p "${run_path}"
 
 wait_until_login() {
-  local test_file="/sdcard/Android/.SURFINGTEST"
-  until [ -d "/sdcard/Android" ]; do
-    sleep 1
-  done
-  true > "$test_file" 2>/dev/null
-  while [ ! -f "$test_file" ]; do
-    true > "$test_file" 2>/dev/null
-    sleep 1
-  done
-  rm -f "$test_file" 2>/dev/null
+  # Module files live in device-encrypted storage. Shared storage is not required.
   while [ ! -f "/data/system/packages.xml" ]; do
     sleep 1
   done
@@ -30,8 +21,7 @@ wait_until_login
 if [ ! -f "${box_path}/manual" ] && [ ! -f "${module_dir}/disable" ]; then
   mv "${run_path}/run.log" "${run_path}/run.log.bak" 2>/dev/null
   mv "${run_path}/run_error.log" "${run_path}/run_error.log.bak" 2>/dev/null
-  "${scripts_dir}/box.service" start >> "${run_path}/run.log" 2>> "${run_path}/run_error.log" && \
-  "${scripts_dir}/box.iptables" enable >> "${run_path}/run.log" 2>> "${run_path}/run_error.log"
+  "${scripts_dir}/box.service" start >> "${run_path}/run.log" 2>> "${run_path}/run_error.log"
 fi
 
 (

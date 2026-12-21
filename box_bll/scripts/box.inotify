@@ -67,20 +67,13 @@ service_control() {
     fi
 
     if [ "${EVENT}" = "d" ]; then
+        rm -f "$state_dir/user_disarmed"
         log Info "正在启动 Surfing for Box 服务."
         if ! "${SERVICE_PATH}" start >> "${RUN_LOG}" 2>> "${ERR_LOG}"; then
             log Error "服务启动失败，取消规则构建."
             service_unlock
             return 1
         fi
-        "${TPROXY_PATH}" enable >> "${RUN_LOG}" 2>> "${ERR_LOG}"
-        rc=$?
-        if [ "$rc" -ne 0 ] && [ "$rc" -ne 75 ]; then
-            log Error "防火墙规则启用返回错误."
-            service_unlock
-            return 1
-        fi
-        [ "$rc" -eq 75 ] && log Warn "规则构建中，稍后重试."
         service_unlock
         "${SCRIPTS_DIR}/ctr.inotify" w force >> "${RUN_LOG}" 2>> "${ERR_LOG}"
         return 0
@@ -91,9 +84,6 @@ service_control() {
     if [ -n "$(pidof "${bin_name}")" ]; then
         log Error "服务停止后 ${bin_name} 仍在运行."
     fi
-    if ! "${TPROXY_PATH}" disable >> "${RUN_LOG}" 2>> "${ERR_LOG}"; then
-        log Error "防火墙规则停止返回错误."
-    fi
     rm -f "${state_dir}/wifi_bypassed"
     service_unlock
     return 0
@@ -101,6 +91,7 @@ service_control() {
 service_control
 
 handle_hosts_event() {
+    [ ! -e "$box_path/no-hosts" ] || return 0
     if [ "$MONITOR_FILE" = "hosts" ]; then
         case "$EVENT" in
             m|c|n)
@@ -145,6 +136,7 @@ ensure_inotifyd() {
 }
 
 handle_inotify_event() {
+    [ -d "$MODULE_DIR" ] && [ ! -e "$MODULE_DIR/remove" ] || return 0
     [ ! -d "$HOSTS_PATH" ] && /system/bin/mkdir -p "$HOSTS_PATH"
     ensure_inotifyd "$MODULE_DIR"
     ensure_inotifyd "$HOSTS_PATH"
