@@ -1,0 +1,265 @@
+diff --git a/bins/desktop/src/root_status.rs b/bins/desktop/src/root_status.rs
+new file mode 100644
+index 0000000..cec4521
+--- /dev/null
++++ b/bins/desktop/src/root_status.rs
+@@ -0,0 +1,55 @@
++//! Local root service only. Never expose login URLs through the Clash controller.
++use std::io;
++use std::os::unix::fs::PermissionsExt;
++use std::path::Path;
++use std::sync::Arc;
++use std::time::Duration;
++
++use concord_api::{Control, ControlService};
++use concord_proto::types::{MeshNetwork, MeshParams};
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
++use tokio::net::{UnixListener, UnixStream};
++
++pub(super) fn listen(control: Arc<Control>, path: &Path) -> io::Result<()> {
++    let listener = UnixListener::bind(path)?;
++    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
++    tokio::spawn(async move {
++        while let Ok((socket, _)) = listener.accept().await {
++            if socket.peer_cred().is_ok_and(|cred| cred.uid() == 0) {
++                let _ = tokio::time::timeout(Duration::from_secs(5), reply(&control, socket)).await;
++            }
++        }
++    });
++    Ok(())
++}
++
++async fn reply(control: &Control, mut socket: UnixStream) -> io::Result<()> {
++    let params = || MeshParams {
++        network: MeshNetwork::Tailscale,
++    };
++    match socket.read_u8().await? {
++        b'S' => {}
++        b'L' => {
++            if let Err(err) = control.mesh_login(params()).await {
++                return socket
++                    .write_all(&serde_json::to_vec(&serde_json::json!({
++                        "requestError": err.to_string()
++                    }))?)
++                    .await;
++            }
++        }
++        _ => return Ok(()),
++    }
++    let result = match control.mesh_status(params()).await {
++        Ok(status) => serde_json::json!({
++            "state": status.state,
++            "online": status.own.as_ref().is_some_and(|peer| peer.online),
++            "ips": status.own.map(|peer| peer.addrs).unwrap_or_default(),
++            "login": status.login,
++            "error": status.error,
++            "exitNode": status.exit_node,
++        }),
++        Err(err) => serde_json::json!({"requestError": err.to_string()}),
++    };
++    socket.write_all(&serde_json::to_vec(&result)?).await
++}
+diff --git a/bins/desktop/src/standalone.rs b/bins/desktop/src/standalone.rs
+index c035027..8fd359e 100644
+--- a/bins/desktop/src/standalone.rs
++++ b/bins/desktop/src/standalone.rs
+@@ -31,6 +31,10 @@ The profile is copied to <directory>/config.yaml, which the core owns. SIGHUP re
+ 
+ const CONFIG_FILE: &str = "config.yaml";
+ 
++#[cfg(target_os = "android")]
++#[path = "root_status.rs"]
++mod root_status;
++
+ #[derive(Debug, PartialEq)]
+ pub enum Command {
+     Run(Options),
+@@ -175,6 +179,13 @@ async fn start(control: &Arc<Control>, options: &Options) -> Result<PathBuf, Str
+         .engine_start(Empty {})
+         .await
+         .map_err(|err| err.to_string())?;
++    #[cfg(target_os = "android")]
++    if option_env!("CONCORD_ANDROID_ROOT").is_some()
++        && let Some(socket) = std::env::var_os("CONCORD_ROOT_SOCKET")
++    {
++        root_status::listen(Arc::clone(control), Path::new(&socket))
++            .map_err(|err| format!("root status socket: {err}"))?;
++    }
+     Ok(home)
+ }
+ 
+@@ -215,6 +226,9 @@ async fn load(control: &Control, options: &Options, home: &Path) -> Result<(), S
+                 }
+             ) =>
+         {
++            if cfg!(target_os = "android") && option_env!("CONCORD_ANDROID_ROOT").is_some() {
++                return Err(format!("{}: {err}", source.display()));
++            }
+             eprintln!(
+                 "[ERROR] {}: {err}; running the built-in default",
+                 source.display()
+diff --git a/crates/engine/src/ops.rs b/crates/engine/src/ops.rs
+index 99252a2..d38bb95 100644
+--- a/crates/engine/src/ops.rs
++++ b/crates/engine/src/ops.rs
+@@ -153,6 +153,26 @@ async fn checked<T: Send + 'static>(
+         let (raw, composed) = profile_raw(&scope, &path, &bytes, staged)?;
+         let kept = keep(&raw);
+         let (profile, _) = apply::load(raw, &context).map_err(unloaded(staged && composed))?;
++        // This executable owns its profile. Check the profile's peer table before
++        // stopping the last working service, including while the tailnet is off.
++        if cfg!(target_os = "android") && option_env!("CONCORD_ANDROID_ROOT").is_some() {
++            profile.mesh.inbound_ports().map_err(Failure::Config)?;
++            if let Some(ts) = &profile.mesh.tailscale {
++                let dir = if ts.state_dir.is_empty() {
++                    "tailscale"
++                } else {
++                    &ts.state_dir
++                };
++                let file = std::path::absolute(&path).map_err(Failure::from)?;
++                HomeDir::new(file.parent().unwrap_or(Path::new(".")))
++                    .confine_profile_subdir(dir)
++                    .map_err(|err| {
++                        Failure::Config(concord_config::ConfigError::new(format!(
++                            "mesh.tailscale.state-dir: {err}"
++                        )))
++                    })?;
++            }
++        }
+         Ok((crate::views::warning_views(&profile), kept))
+     })
+     .await?
+diff --git a/crates/mesh/src/slot_view.rs b/crates/mesh/src/slot_view.rs
+index 0422dae..3122c81 100644
+--- a/crates/mesh/src/slot_view.rs
++++ b/crates/mesh/src/slot_view.rs
+@@ -546,6 +546,17 @@ impl PublishedView {
+     pub(crate) fn judge_name(&self, host: &str) -> NameVerdict {
+         let direct = self.snapshot.claims.name(host);
+         let remembered = under_any(host, &self.remembered_suffixes);
++        #[cfg(target_os = "android")]
++        if option_env!("CONCORD_ANDROID_ROOT").is_some() && (direct || remembered) {
++            // Suppress private lookups without sending the name to a public resolver.
++            static OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++                std::env::var_os("CONCORD_ROOT_MAGIC_DNS").as_deref()
++                    == Some(std::ffi::OsStr::new("off"))
++            });
++            if *OFF {
++                return NameVerdict::Refuse;
++            }
++        }
+         match &self.authority {
+             Authority::Frozen(frozen) => {
+                 if frozen.holds_name(host) {
+diff --git a/crates/tsnet/build.rs b/crates/tsnet/build.rs
+index c4d5e77..435726e 100644
+--- a/crates/tsnet/build.rs
++++ b/crates/tsnet/build.rs
+@@ -88,6 +88,7 @@ fn var(name: &str) -> String {
+ 
+ fn watch(cargo: &Cargo) {
+     println!("cargo:rerun-if-changed=build.rs");
++    println!("cargo:rerun-if-env-changed=CONCORD_ANDROID_ROOT");
+     println!("cargo:rerun-if-changed=build_plan.rs");
+     println!("cargo:rerun-if-changed=go");
+     for name in build_plan::watched_variables(&cargo.target) {
+@@ -174,7 +175,9 @@ fn build(cargo: &Cargo, required: bool) -> Result<Built, Refusal> {
+                 .envs(build_plan::TEMPORARY.iter().map(|name| (name, &work))),
+         )?;
+     }
+-    let pin = if build_plan::pins(required, &cargo.os) {
++    // Standalone Android executables ship a replaceable sidecar, outside an APK.
++    let standalone = cargo.os == "android" && env::var_os("CONCORD_ANDROID_ROOT").is_some();
++    let pin = if build_plan::pins(required, &cargo.os) || (required && standalone) {
+         Some(
+             Sha256::digest(fs::read(&staged)?)
+                 .iter()
+diff --git a/crates/tsnet/src/lib.rs b/crates/tsnet/src/lib.rs
+index 9536b5c..4cd4f52 100644
+--- a/crates/tsnet/src/lib.rs
++++ b/crates/tsnet/src/lib.rs
+@@ -137,6 +137,8 @@ const SPEC: concord_dylib::Spec = concord_dylib::Spec {
+ 
+ /// Elevated, only paths beside the core remain, which on macOS its caller can still redirect.
+ fn candidates(elevated: bool) -> Vec<PathBuf> {
++    #[cfg(target_os = "android")]
++    let elevated = elevated || option_env!("CONCORD_ANDROID_ROOT").is_some();
+     let mut out = Vec::new();
+     if let Some(path) = std::env::var_os("CONCORD_TSNET_LIB").filter(|_| !elevated) {
+         out.push(PathBuf::from(path));
+diff --git a/crates/tun/src/device/android.rs b/crates/tun/src/device/android.rs
+index d89cdbd..8b0d5fb 100644
+--- a/crates/tun/src/device/android.rs
++++ b/crates/tun/src/device/android.rs
+@@ -1,5 +1,56 @@
+ use super::*;
+ 
++#[cfg(target_os = "android")]
++impl TunDevice {
++    /// Root owns a non-persistent, single-queue interface. Android's policy routes,
++    /// addresses and MTU belong to the supervising service, not Linux auto-route.
++    #[allow(unsafe_code, reason = "Bionic TUNSETIFF and if_nametoindex")]
++    pub(super) fn android_root(options: &crate::options::TunOptions) -> io::Result<Self> {
++        use std::fs::OpenOptions;
++        use std::os::fd::AsRawFd;
++        let name = options
++            .device
++            .as_deref()
++            .filter(|s| !s.is_empty())
++            .unwrap_or("Meta");
++        if name.len() >= libc::IFNAMSIZ
++            || !name
++                .bytes()
++                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
++        {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "invalid Android TUN name",
++            ));
++        }
++        let open = |path: &str| OpenOptions::new().read(true).write(true).open(path);
++        let tun = match open("/dev/tun") {
++            Err(e) if e.kind() == io::ErrorKind::NotFound => open("/dev/net/tun")?,
++            result => result?,
++        };
++        // SAFETY: an all-zero ifreq initializes its name and the flags union member.
++        let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
++        for (dst, src) in req.ifr_name.iter_mut().zip(name.bytes()) {
++            *dst = src as libc::c_char;
++        }
++        req.ifr_ifru.ifru_flags =
++            (libc::IFF_TUN | libc::IFF_NO_PI | libc::IFF_TUN_EXCL) as libc::c_short;
++        // SAFETY: the descriptor is live and the kernel receives one writable Bionic ifreq.
++        if unsafe { libc::ioctl(tun.as_raw_fd(), libc::TUNSETIFF, &mut req) } < 0 {
++            return Err(io::Error::last_os_error());
++        }
++        // SAFETY: the fixed-length name is NUL-terminated, with no template characters.
++        let index = unsafe { libc::if_nametoindex(req.ifr_name.as_ptr()) };
++        if index == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        let mut device = Self::adopt(tun.into())?;
++        device.name = name.to_owned();
++        device.index = Some(index);
++        Ok(device)
++    }
++}
++
+ impl Device for TunDevice {
+     queued_device!();
+ 
+diff --git a/crates/tun/src/device/hosted.rs b/crates/tun/src/device/hosted.rs
+index 57124e7..904248e 100644
+--- a/crates/tun/src/device/hosted.rs
++++ b/crates/tun/src/device/hosted.rs
+@@ -13,6 +13,10 @@ pub(super) fn identity(_device: &tun_rs::AsyncDevice) -> (String, Option<u32>) {
+ 
+ impl TunDevice {
+     pub fn create(_options: &TunOptions) -> io::Result<Self> {
++        #[cfg(target_os = "android")]
++        if option_env!("CONCORD_ANDROID_ROOT").is_some() {
++            return Self::android_root(_options);
++        }
+         Err(io::Error::new(
+             io::ErrorKind::Unsupported,
+             "the host's VPN service creates the interface; adopt its descriptor",

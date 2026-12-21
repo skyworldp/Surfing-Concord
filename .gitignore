@@ -1,0 +1,11 @@
+/concord/
+/dist/
+/build/
+/.cache/
+__pycache__/
+*.tmp
+*.log
+*.zip
+/bridge/scctl
+/box_bll/clash/tailscale/
+/box_bll/clash/config.yaml.bak

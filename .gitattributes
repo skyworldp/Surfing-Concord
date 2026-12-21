@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.apk -text
+*.mmdb -text
+*.mrs -text
+box_bll/bin/* -text
+*.patch -whitespace

@@ -1,0 +1,82 @@
+name: Surfing-Concord Android arm64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: android-arm64-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    env:
+      NDK_VERSION: '28.2.13676358'
+      TARGET: aarch64-linux-android
+      CGO_ENABLED: '1'
+      RUSTUP_TOOLCHAIN: '1.100.0'
+    steps:
+      - name: Checkout module
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout pinned Concord
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: concord-net/concord
+          ref: fcd534e14290150415c52bff02509ad330499105
+          path: concord
+          persist-credentials: false
+      - name: Install Go from the tsnet module
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: |
+            concord/crates/tsnet/go/go.sum
+            bridge/go.sum
+      - name: Install NDK r28c and the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          grep -F "channel = \"$RUSTUP_TOOLCHAIN\"" concord/rust-toolchain.toml
+          if [[ ! -d "$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" ]]; then
+            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET" --component rustfmt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libclang-dev ninja-build
+      - name: Cache paired core and library
+        id: core
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/pair
+          key: android29-r28c-fcd534e1-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
+      - name: Cross compile standalone Concord and tsnet
+        if: steps.core.outputs.cache-hit != 'true'
+        env:
+          OUT_DIR: ${{ github.workspace }}/build/pair
+        run: bash ci/build-core.sh
+      - name: Recheck Android binaries
+        run: |
+          mkdir -p dist
+          cp -a build/pair/. dist/
+          (cd dist && sha256sum -c tsnet.sha256 && sha256sum concord libconcord_tsnet.so > SHA256SUMS)
+          bash ci/check-elf.sh dist/concord dist/libconcord_tsnet.so
+      - name: Upload build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Surfing-Concord-arm64
+          path: dist/
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload failed cargo log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Android-build-debug
+          path: build/pair/*.log
+          if-no-files-found: ignore
