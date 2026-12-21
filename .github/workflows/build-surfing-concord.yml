@@ -13,9 +13,17 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            label: arm64
+          - target: x86_64-linux-android
+            label: x86_64-wsa
     env:
       NDK_VERSION: '28.2.13676358'
-      TARGET: aarch64-linux-android
+      TARGET: ${{ matrix.target }}
       CGO_ENABLED: '1'
       RUSTUP_TOOLCHAIN: '1.100.0'
     steps:
@@ -53,7 +61,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/pair
-          key: android29-r28c-fcd534e1-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
+          key: android29-r28c-${{ matrix.target }}-fcd534e1-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
       - name: Cross compile standalone Concord and tsnet
         if: steps.core.outputs.cache-hit != 'true'
         env:
@@ -68,7 +76,7 @@ jobs:
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Surfing-Concord-arm64
+          name: Surfing-Concord-${{ matrix.label }}
           path: dist/
           compression-level: 1
           if-no-files-found: error
@@ -77,6 +85,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Android-build-debug
+          name: Android-build-debug-${{ matrix.label }}
           path: build/pair/*.log
           if-no-files-found: ignore

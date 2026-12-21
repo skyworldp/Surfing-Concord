@@ -21,6 +21,8 @@ export "CC_$under=$clang" "CXX_$under=$clang++" "AR_$under=$host/bin/llvm-ar"
 export "CARGO_TARGET_${upper}_LINKER=$clang" "CMAKE_TOOLCHAIN_FILE_$under=$toolchain"
 export "BINDGEN_EXTRA_CLANG_ARGS_$under=--sysroot=$host/sysroot --target=${target}29"
 export BORING_BSSL_RUST_CPPLIB=c++_static
+# rustc drives the C linker with -nodefaultlibs. Complete the NDK static C++ runtime.
+export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-lc++abi -C link-arg=-lunwind -C link-arg=-Wl,-z,max-page-size=16384"
 export CONCORD_TSNET_REQUIRED=1 CONCORD_ANDROID_ROOT=1 GOTOOLCHAIN=local
 export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} GOMAXPROCS=${GOMAXPROCS:-3}
