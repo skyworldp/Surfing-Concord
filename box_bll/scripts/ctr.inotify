@@ -196,12 +196,6 @@ else
     wifi_status="not_wifi"
 fi
 
-eval $(awk '/mac:/ {sub(/^mac:/,""); m=$0} /ip:/ {sub(/^ip:/,""); i=$0} END {printf "last_mac=\"%s\";last_ip=\"%s\"", m, i}' "$last_wifi_state_file" 2>/dev/null)
-
-if [ "$bssid" = "$last_mac" ] && [ "$current_ip" = "$last_ip" ] && [ "$events" != "w" ]; then
-    exit 0
-fi
-
 date +%s > "$last_check_file"
 
 bypass_rules_present() {
@@ -238,6 +232,7 @@ bypass_stop_service() {
 }
 
 bypass_resume_service() {
+    [ ! -f "$state_dir/user_disarmed" ] || return 0
     if [ -f "$disable_file" ] || [ -f "${box_path}/manual" ]; then
         rm -f "${variab_dir}/wifi_bypassed"
         log_msg "[INFO] Module disabled by user (or manual mode); skip auto start."
@@ -382,7 +377,7 @@ check_module_service() {
     fi
     desired_state="proxying"
 
-    eval $(awk '/mac:/ {sub(/^mac:/,""); m=$0} /ip:/ {sub(/^ip:/,""); i=$0} END {printf "last_mac=\"%s\";last_ip=\"%s\"", m, i}' "$last_wifi_state_file" 2>/dev/null)
+    last_mac=$(sed -n 's/^mac://p' "$last_wifi_state_file" 2>/dev/null | head -1)
 
     if [ "$wifi_status" = "wifi" ]; then
         if [ "$bssid" = "$last_mac" ] && [ "$events" != "w" ]; then

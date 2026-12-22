@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -192,8 +191,12 @@ func (d *document) set(value any, path ...string) error {
 	}
 	old := d.get(path...)
 	var prior any
-	if old != nil && old.Decode(&prior) == nil && reflect.DeepEqual(prior, value) {
-		return nil
+	if old != nil && old.Decode(&prior) == nil {
+		a, e := json.Marshal(prior)
+		b, f := json.Marshal(value)
+		if e == nil && f == nil && bytes.Equal(a, b) {
+			return nil
+		}
 	}
 	m := d.root
 	for i, k := range path {
@@ -267,9 +270,13 @@ func (d *document) set(value any, path ...string) error {
 					return err
 				}
 				// Preserve comments between block list items.
+				eol := "\n"
+				if bytes.Contains(d.raw, []byte("\r\n")) {
+					eol = "\r\n"
+				}
 				for _, line := range strings.Split(string(d.raw[start:end]), "\n") {
 					if j := strings.IndexByte(line, '#'); j >= 0 {
-						token += "\n" + strings.Repeat(" ", n.Column-1) + strings.TrimSuffix(line[j:], "\r")
+						token += eol + strings.Repeat(" ", n.Column-1) + strings.TrimSuffix(line[j:], "\r")
 					}
 				}
 			} else {

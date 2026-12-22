@@ -56,8 +56,10 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET" --component rustfmt
           sudo apt-get update -qq
           sudo apt-get install -y -qq libclang-dev ninja-build mksh
-      - name: Check Android shell syntax
+      - name: Check Android scripts, routing and WebUI
         run: |
+          node --check webroot/app.js
+          python3 ci/test-module.py
           for script in *.sh box_bll/scripts/*; do
             mksh -n "$script"
           done

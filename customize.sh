@@ -44,6 +44,8 @@ if [ -d "$ROOT" ]; then
     # Read only the documented, single-line preferences. Never import old paths/core names.
     if [ -f "$ROOT/scripts/box.config" ]; then
         awk 'NR==FNR {
+            sub(/^mihomo_dns_forward=/,"dns_forward=")
+            if ($0 ~ /^dns_forward="(true|false)"$/) old["dns_forward"]=$0
             if ($0 ~ /^(redir_port|tproxy_port|clash_dns_port|bypass_ike_natt|bypass_ike_natt_ports|fake_ip_range_v4|tun_device|netfilt_logs|ipv6|ipv6_disable_exclude|proxy_method|proxy_mode|user_packages_list|gid_list|ap_list|enable_ap_proxy|ap_bypass_dns|ignore_out_list|enable_network_service_control|bypass_via_iptables|enable_cellular_proxy|enable_wifi_proxy|enable_ssid_filter|enable_mac_filter|use_wifi_list_mode|blacklist_wifi_macs|whitelist_wifi_macs|blacklist_wifi_ssids|whitelist_wifi_ssids)=/) {
               split($0,f,"="); if ($0 !~ /=\(/ || $0 ~ /\)[[:space:]]*(#.*)?$/) old[f[1]]=$0
             }

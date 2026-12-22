@@ -108,6 +108,13 @@ func (d *document) tsSet(data []byte) error {
 	if json.Unmarshal(data, &patch) != nil || patch == nil {
 		return errors.New("ts_set expects one JSON object")
 	}
+	if raw, changed := patch["control-url"]; changed && d.text("mesh", "tailscale", "auth-key") != "" {
+		var next, key string
+		if json.Unmarshal(raw, &next) == nil && next != d.text("mesh", "tailscale", "control-url") &&
+			(json.Unmarshal(patch["auth-key"], &key) != nil || key == mask) {
+			return errors.New("clear or replace the saved Auth Key when changing control servers")
+		}
+	}
 	keys := make([]string, 0, len(patch))
 	for k := range patch {
 		keys = append(keys, k)
@@ -130,6 +137,9 @@ func (d *document) tsSet(data []byte) error {
 			}
 			for _, proto := range []string{"tcp", "udp"} {
 				if ports, ok := table[proto]; ok {
+					if len(ports) == 0 && isNull(d.get("mesh", "tailscale", "inbound", proto)) {
+						continue
+					}
 					if err := d.set(ports, "mesh", "tailscale", "inbound", proto); err != nil {
 						return err
 					}
@@ -177,6 +187,9 @@ func (d *document) tsSet(data []byte) error {
 			}
 			val = int(m)
 		}
+		if val == def && isNull(d.get("mesh", "tailscale", k)) {
+			continue
+		}
 		if err := d.set(val, "mesh", "tailscale", k); err != nil {
 			return err
 		}
@@ -197,6 +210,39 @@ func (d *document) syncExitOption() error {
 		if len(d.raw)-at >= len(from) && string(d.raw[at:at+len(from)]) == from &&
 			(len(d.raw) == at+len(from) || d.raw[at+len(from)] == '\n' || d.raw[at+len(from)] == '\r') {
 			return d.splice(at, at+len(from), to)
+		}
+	}
+	return nil
+}
+
+// The stock Surfing subscription section includes literal URL placeholders.
+// Keep them editable by SurfingTile but never send a request for a placeholder.
+func (d *document) syncProviders() error {
+	providers := d.get("proxy-providers")
+	if providers == nil || providers.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(providers.Content); i += 2 {
+		key := providers.Content[i].Value
+		n := d.get("proxy-providers", key, "type")
+		if n == nil || n.Style != 0 || n.Anchor != "" || n.LineComment != "# SC_PROVIDER" ||
+			(n.Value != "inline" && n.Value != "http") {
+			continue
+		}
+		link := strings.TrimSpace(d.text("proxy-providers", key, "url"))
+		kind := "inline"
+		if link != "" && link != "此处引入您的Clash订阅链接地址" {
+			u, err := url.Parse(link)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+				return fmt.Errorf("invalid provider URL at line %d", n.Line)
+			}
+			kind = "http"
+		}
+		if n.Value != kind {
+			start := d.offset(n)
+			if err := d.splice(start, start+len(n.Value), kind); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -256,6 +302,14 @@ func (d *document) policy() error {
 // The shell owns Android policy routing. Read port values from the profile at startup.
 // shell never sources YAML or command output as code.
 func (d *document) prepare() error {
+	if d.text("mesh", "tailscale", "enable") == "true" && d.text("mesh", "tailscale", "state-dir") == "" {
+		if err := d.set("tailscale", "mesh", "tailscale", "state-dir"); err != nil {
+			return err
+		}
+	}
+	if err := d.syncProviders(); err != nil {
+		return err
+	}
 	if err := d.syncExitOption(); err != nil {
 		return err
 	}

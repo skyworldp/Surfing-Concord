@@ -20,7 +20,7 @@ chmod 700 "$state_dir" "$run_path" "$TMPDIR"
 err() { "$ctl" error "$1"; exit 1; }
 run() { "$@" >>"$run_path/run.log" 2>>"$run_path/run_error.log"; }
 case "$1" in
-    status|ts_get|validate|logs) exec "$ctl" "$1" "$2" ;;
+    status|ts_get|validate|logs|open_login|open_dashboard) exec "$ctl" "$1" "$2" ;;
     restart|start|stop|toggle_gate|ts_set|ts_set64|ts_apply64|rollback|login) ;;
     *) err "不支持的操作" ;;
 esac
@@ -40,7 +40,8 @@ case "$1" in
         [ ! -e /data/adb/modules/Surfing/disable ] || err "请先启用模块"
         was_running=0
         [ -s "$run_path/concord.pid" ] && was_running=1
-        if ! write_profile ts_set64 "$2" > "$run_path/apply.json"; then
+        shift
+        if ! write_profile ts_set64 "$@" > "$run_path/apply.json"; then
             cat "$run_path/apply.json"
             exit 1
         fi
@@ -62,7 +63,6 @@ case "$1" in
         ;;
     toggle_gate)
         [ ! -e /data/adb/modules/Surfing/disable ] || err "模块已禁用"
-        run "$ctl" ready || err "内核未就绪，拒绝接管流量"
         action="$2"
         if [ -z "$action" ]; then
             if [ "$(cat "$state_dir/iptables.phase" 2>/dev/null)" = ready ] &&
@@ -73,7 +73,12 @@ case "$1" in
             fi
         fi
         case "$action" in
-            arm) run "$fw" arm || err "无法启用规则"; rm -f "$state_dir/user_disarmed" ;;
+            arm)
+                run "$ctl" verify && run "$ctl" ready || err "内核未就绪，拒绝接管流量"
+                run "$fw" arm || err "无法启用规则"
+                rm -f "$state_dir/user_disarmed"
+                run "$dir/ctr.inotify" w force
+                ;;
             disarm) run "$fw" disarm || err "无法暂停规则"; : > "$state_dir/user_disarmed" ;;
             *) err "需要 arm 或 disarm" ;;
         esac

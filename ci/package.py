@@ -54,6 +54,7 @@ for tree in ["META-INF","box_bll","webroot"]:
         mode=0o755 if name.startswith("box_bll/scripts/") or name.endswith("update-binary") else 0o644
         data=path.read_bytes()
         if mode==0o755 and b"\r" in data:sys.exit(f"CRLF in {name}")
+        if name in {"box_bll/scripts/box.config","box_bll/clash/config.yaml"}:mode=0o600
         add(name,data,mode)
 
 with ZipFile(zash) as z:
@@ -90,7 +91,7 @@ with ZipFile(out,"w") as z:
 with ZipFile(out) as z:
     if z.testzip() is not None:sys.exit("ZIP integrity check failed")
     for name in ["module.prop","customize.sh","META-INF/com/google/android/update-binary",
-                 "box_bll/scripts/webui_api.sh","webroot/index.html","SurfingTile.apk"]:
+                 "box_bll/scripts/webui_api.sh","webroot/index.html","webroot/app.js","webroot/style.css","SurfingTile.apk"]:
         z.getinfo(name)
     for name in pair+["scctl"]:
         if z.read("box_bll/bin/"+name)!=(OUT/name).read_bytes():sys.exit("Binary was modified")

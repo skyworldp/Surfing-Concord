@@ -1,8 +1,48 @@
 #!/system/bin/sh
 # Sourced by box.iptables under its lock. The Android netd tables stay untouched.
-# TPROXY and TUN are mutually exclusive. MIXED uses IPv4/IPv6 REDIRECT for TCP.
+# MIXED uses IPv4 REDIRECT for TCP. Android kernels often omit IPv6 NAT,
+# so capture IPv6 TCP and UDP together using the already active TUN.
 sc_table=2025
 sc_mark=16777216/16777216
+
+# A socket needs an initial route before OUTPUT can mark it. IPv4-only Android
+# networks otherwise return ENETUNREACH even for an online IPv6 Tailnet peer.
+# Run after netd's normal lookups and just before its final unreachable rule.
+sc_ula_disable() {
+    local net
+    [ -f "$state_dir/ula.routes" ] || return 0
+    while read -r net; do
+        case "$net" in fd7a:115c:a1e0::/48|fdfe:dcba:9876::/64) ;; *) continue ;; esac
+        "$SYS_IP" -6 rule del iif lo to "$net" lookup 2028 pref 31999 2>/dev/null
+        "$SYS_IP" -6 route del "$net" dev lo table 2028 2>/dev/null
+    done < "$state_dir/ula.routes"
+    if "$SYS_IP" -6 rule | grep -q '^31999:.* iif lo .*lookup 2028'; then return 1; fi
+    rm -f "$state_dir/ula.routes"
+}
+sc_ula_enable() {
+    local net mtu magic mesh fake src=::1
+    sc_ula_disable || return 1
+    [ "$ipv6" = enable ] || return 0
+    read -r mtu magic mesh fake < "$run_path/network" || return 1
+    [ "$mesh" = on ] || [ "$fake" = on ] || return 0
+    # TUN replies enter through Meta. The kernel rejects ::1 on that interface.
+    if use_tun; then src=fdfe:dcba:9876::1; fi
+    if [ -n "$("$SYS_IP" -6 route show table 2028 2>/dev/null)" ] ||
+       "$SYS_IP" -6 rule | grep -q 'lookup 2028[[:space:]]*$'; then
+        log Warn "策略表 2028 已被占用，跳过虚拟 IPv6 地址的备用路由"
+        return 0
+    fi
+    for net in fd7a:115c:a1e0::/48 fdfe:dcba:9876::/64; do
+        case "$net" in
+            fd7a:*) [ "$mesh" = on ] || continue ;;
+            fdfe:*) [ "$fake" = on ] || continue ;;
+        esac
+        printf '%s\n' "$net" >> "$state_dir/ula.routes" || return 1
+        "$SYS_IP" -6 route add "$net" dev lo src "$src" table 2028 &&
+            "$SYS_IP" -6 rule add iif lo to "$net" lookup 2028 pref 31999 || return 1
+    done
+    return 0
+}
 
 use_tun() {
     [ "$proxy_mode" = core ] || [ "$proxy_method" = TUN ] || [ "$proxy_method" = MIXED ]
@@ -73,7 +113,7 @@ sc_tun_family() {
         sc_cmd="$SYS_IP6TABLES"
         sc_nets=("${intranet6[@]}")
     fi
-    if [ "$proxy_method" = MIXED ] && [ "$proxy_mode" != core ]; then protocols=udp; fi
+    if [ "$sc_family" = 4 ] && [ "$proxy_method" = MIXED ] && [ "$proxy_mode" != core ]; then protocols=udp; fi
     sc_base_rules || return 1
     # Capture DNS before RFC1918 exceptions, including a LAN gateway as resolver.
     for proto in $protocols; do
@@ -108,6 +148,26 @@ sc_tun_family() {
 }
 sc_redirect6() {
     [ "$ipv6" = enable ] || return 0
+    if [ "$proxy_method" = MIXED ]; then
+        echo tun > "$state_dir/redirect6"
+        return 0
+    fi
+    if ! "$SYS_IP6TABLES" -w 5 -t nat -S OUTPUT >/dev/null 2>&1; then
+        if check_tproxy_support "$SYS_IP6TABLES" 2>/dev/null; then
+            local iptables="$SYS_IP6TABLES -w 100"
+            log Info "无 IPv6 NAT，IPv6 TCP 与 DNS 改用 TPROXY"
+            start_tproxy || return 1
+            $iptables -t mangle -I BOX_EXTERNAL 1 -p udp ! --dport 53 -j RETURN || return 1
+            $iptables -t mangle -I BOX_LOCAL 1 -p udp ! --dport 53 -j RETURN || return 1
+            echo tproxy > "$state_dir/redirect6"
+        else
+            log Warn "IPv6 NAT 和 TPROXY 均不可用，启用 Surfing 的 IPv6 防泄漏过滤"
+            ipv6_filter_enable || return 1
+            echo filter > "$state_dir/redirect6"
+        fi
+        return 0
+    fi
+    echo nat > "$state_dir/redirect6"
     local sc_family=6 sc_cmd="$SYS_IP6TABLES" sc_kind=nat
     local sc_local=SC_RED_OUT sc_pre=SC_RED_PRE sc_lan=SC_RED_LAN sc_nets ap
     sc_nets=("${intranet6[@]}")
@@ -165,7 +225,7 @@ tun_forward_disable() {
         while "$sc_cmd" -w 10 -D FORWARD -o "$dev" -j ACCEPT 2>/dev/null; do :; done
         while "$sc_cmd" -w 10 -D FORWARD -i "$dev" -j ACCEPT 2>/dev/null; do :; done
     done
-    rm -f "$state_dir/tun.name"
+    rm -f "$state_dir/tun.name" "$state_dir/redirect6"
     return 0
 }
 sc_tun_check() {

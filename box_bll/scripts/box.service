@@ -51,7 +51,7 @@ preflight() {
     "$ctl" prepare > "$run_path/prepare.json" || { log "准备配置失败，查看 run/prepare.json"; return 1; }
     "$bin_path" -t -c "$profile" > "$run_path/check.log" 2>&1 || { log "配置校验失败，保留运行中的服务"; return 1; }
     "$ctl" network > "$run_path/network" || return 1
-    read -r tun_mtu CONCORD_ROOT_MAGIC_DNS < "$run_path/network" || return 1
+    read -r tun_mtu CONCORD_ROOT_MAGIC_DNS mesh fake < "$run_path/network" || return 1
     export CONCORD_ROOT_MAGIC_DNS
     return 0
 }
@@ -118,7 +118,8 @@ case "$1" in
 esac
 if [ "$1" = start ] && get_bin_pid >/dev/null; then
     "$ctl" ready > "$run_path/ready.json" || exit 1
-    "$firewall" check-fast >/dev/null 2>&1 || "$firewall" enable
+    [ ! -e "$state_dir/user_disarmed" ] || exit 0
+    "$firewall" check >/dev/null 2>&1 || "$firewall" enable
     exit $?
 fi
 preflight || exit 1

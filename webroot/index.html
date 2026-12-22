@@ -1,5 +1,180 @@
-<html>
-    <script language="javascript" type="text/javascript">
-        window.location.href="http://127.0.0.1:9090/ui"; 
-    </script>
+<!doctype html>
+<html lang="zh-CN" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Surfing · Concord &amp; Tailscale</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="defs">
+  <symbol id="i-wave" viewBox="0 0 32 32"><path d="M3 14C10 14 10 5 18 5C24 5 26 9 29 9M3 21C10 21 10 12 18 12C24 12 26 16 29 16M3 28C10 28 10 19 18 19C24 19 26 23 29 23"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.4 6.6M20 4v7h-7"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10.4 7.7-4 7.6M13.5 7.7l4 7.6M8 18h8"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="10" rx="2"/><rect x="14" y="3" width="7" height="6" rx="2"/><rect x="3" y="17" width="7" height="4" rx="2"/><rect x="14" y="13" width="7" height="8" rx="2"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 13h5l3-9 4 16 3-10 2 3h3"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><path d="M12 3v9m-5.5-6a8.5 8.5 0 1 0 11 0"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M12 2c3 2 6 3 9 3v6c0 5-4 9-9 11-5-2-9-6-9-11V5c3 0 6-1 9-3zM8 12l3 3 5-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg aria-hidden="true"><use href="#i-wave"/></svg><span>Surfing</span><small>Concord</small></div>
+  <button class="icon-only" id="refresh" title="刷新状态" aria-label="刷新状态"><svg><use href="#i-refresh"/></svg></button>
+</header>
+<main>
+  <aside id="offline" role="alert" hidden>未连接 Root 管理器。请在 KernelSU、APatch 或 WebUI X 中打开此模块。</aside>
+  <aside id="notice" role="status" aria-live="polite" hidden></aside>
+  <section id="overview" aria-label="概览">
+    <div class="hero">
+      <svg class="sea" viewBox="0 0 520 240" preserveAspectRatio="none" aria-hidden="true"><g id="crests"></g></svg>
+      <div class="eyebrow"><span id="beacon"></span>CONCORD</div>
+      <h1 id="core-state">正在连接</h1>
+      <p id="core-description">读取本机服务状态</p>
+      <div class="stats">
+        <div><small>代理模式</small><b id="method">—</b></div>
+        <div><small>进程 PID</small><b id="pid">—</b></div>
+        <div><small>透明代理</small><b id="gate">—</b></div>
+      </div>
+    </div>
+    <div class="overview-grid">
+      <div>
+        <h2>本机服务</h2>
+        <div class="card">
+          <label class="switch-row">
+            <span>接管流量<small id="gate-detail">暂停时保留内核和 Tailnet 连接</small></span>
+            <input type="checkbox" role="switch" id="gate-switch" disabled>
+          </label>
+          <div class="actions">
+            <button id="restart"><svg><use href="#i-refresh"/></svg>重启</button>
+            <button id="power"><svg><use href="#i-stop"/></svg><span id="power-text">启动</span></button>
+          </div>
+        </div>
+        <button class="row card" id="dashboard">
+          <svg class="accent"><use href="#i-out"/></svg>
+          <span>节点与规则<small id="controller">在浏览器中打开 Zashboard</small></span>
+          <svg class="arrow"><use href="#i-right"/></svg>
+        </button>
+      </div>
+      <div>
+        <h2>私有网络</h2>
+        <div class="card">
+          <button class="row" data-view="tailscale">
+            <svg class="accent"><use href="#i-net"/></svg>
+            <span>Tailscale<small id="ts-state">正在读取状态</small></span>
+            <svg class="arrow"><use href="#i-right"/></svg>
+          </button>
+          <dl id="addresses" hidden><dt>Tailnet IP</dt><dd id="ips"></dd></dl>
+          <dl id="exit" hidden><dt>出口节点</dt><dd id="exit-value"></dd></dl>
+          <p class="hint" id="ts-error" hidden></p>
+          <div id="auth" hidden>
+            <button id="login" class="primary">获取授权链接</button>
+            <div id="login-link" hidden>
+              <label>此链接可授权设备，请勿分享<input id="auth-url" type="text" readonly></label>
+              <button id="open-login" class="primary">在浏览器中授权<svg><use href="#i-out"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <button class="row card" data-view="diagnostics">
+          <svg class="accent"><use href="#i-check"/></svg>
+          <span>组件校验<small id="integrity">检查核心和 tsnet 动态库</small></span>
+          <svg class="arrow"><use href="#i-right"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+  <section id="tailscale" aria-label="Tailscale 设置" hidden>
+    <h1>Tailscale</h1>
+    <p class="subtitle">配置本机在 Tailnet 中的连接和入站服务。</p>
+    <form id="settings" autocomplete="off" novalidate>
+      <fieldset id="fields" disabled>
+        <div class="card">
+          <label class="switch-row"><span>启用 Tailscale<small>登录状态保存在本机，升级后保留</small></span><input type="checkbox" role="switch" id="enable"></label>
+        </div>
+        <div class="two-col">
+          <div>
+            <h2>设备与登录</h2>
+            <div class="card form-card">
+              <label>设备名称<input id="hostname" placeholder="使用默认主机名" autocapitalize="none" spellcheck="false" maxlength="253"></label>
+              <label>Auth Key<input id="auth-key" type="password" placeholder="留空可在概览页授权" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="4096"></label>
+              <label id="clear-row" class="check" hidden><input type="checkbox" id="clear-key">清除已保存的 Auth Key</label>
+              <small id="key-hint">首次加入后可清除密钥，已登录的设备状态会保留。</small>
+              <label>控制服务器<input id="control-url" type="url" inputmode="url" placeholder="留空使用 Tailscale 官方服务" spellcheck="false" autocapitalize="none"></label>
+            </div>
+          </div>
+          <div>
+            <h2>域名与路由</h2>
+            <div class="card form-card">
+              <label class="switch-row"><span>MagicDNS<small>通过设备名访问 Tailnet 成员</small></span><input id="magic-dns" type="checkbox" role="switch"></label>
+              <label class="switch-row"><span>接收子网路由</span><input type="checkbox" role="switch" id="accept-routes"></label>
+              <label>出口节点<input id="exit-node" placeholder="设备名或 Tailnet IP" spellcheck="false" autocapitalize="none"></label>
+              <label class="check"><input id="exit-node-allow-lan-access" type="checkbox">使用出口节点时保留本地网络访问</label>
+              <label>拨号代理<input id="dialer-proxy" placeholder="节点或代理组名称，留空直连" spellcheck="false" autocapitalize="none"></label>
+              <small>出口节点用于 TAILSCALE 出站。使用默认配置时，可在「总模式」中选中它。</small>
+            </div>
+          </div>
+        </div>
+        <h2>入站转发</h2>
+        <div class="card form-card">
+          <p class="hint">仅向获准的 Tailnet 对端开放本机同号端口。请先确认本机服务监听回环地址，并检查访问策略。</p>
+          <div class="two-col ports">
+            <div data-proto="tcp">
+              <label for="tcp">TCP 端口</label>
+              <div class="port-input"><input id="tcp" placeholder="例如 8080" inputmode="numeric" maxlength="5"><button type="button" data-add="tcp" aria-label="添加 TCP 端口"><svg><use href="#i-plus"/></svg></button></div>
+              <div id="tcp-ports" class="chips"></div>
+            </div>
+            <div data-proto="udp">
+              <label for="udp">UDP 端口</label>
+              <div class="port-input"><input id="udp" placeholder="例如 5353" inputmode="numeric" maxlength="5"><button type="button" data-add="udp" aria-label="添加 UDP 端口"><svg><use href="#i-plus"/></svg></button></div>
+              <div id="udp-ports" class="chips"></div>
+            </div>
+          </div>
+        </div>
+        <div class="save">
+          <small id="dirty">保存前自动备份并校验配置</small>
+          <div class="actions">
+            <button type="button" id="save-only">仅保存</button>
+            <button class="primary" type="submit" id="apply">保存并重启</button>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+  </section>
+  <section id="diagnostics" aria-label="诊断" hidden>
+    <h1>诊断</h1>
+    <div class="card">
+      <div class="row"><svg class="accent"><use href="#i-check"/></svg><span>配置检查<small>concord -t · config.yaml</small></span><button id="validate">校验</button></div>
+      <pre id="validation" hidden></pre>
+      <details><summary>组件 SHA-256</summary><div id="hashes"></div></details>
+    </div>
+    <h2>服务日志</h2>
+    <div class="card logs">
+      <div class="row"><select id="count" aria-label="日志行数"><option value="40">最近 40 行</option><option value="120" selected>最近 120 行</option><option value="300">最近 300 行</option></select><button id="logs">读取日志</button></div>
+      <pre id="output">点击「读取日志」查看最近的服务和内核记录。</pre>
+      <small>已遮蔽已知密钥和链接。分享前请再次检查设备名、域名和 IP 地址。</small>
+    </div>
+    <h2>配置恢复</h2>
+    <div class="card form-card">
+      <p class="hint">从 config.yaml.bak 恢复上一次保存前的配置。校验通过后会重启服务。</p>
+      <button type="button" id="rollback">恢复备份并重启</button>
+    </div>
+  </section>
+</main>
+<nav aria-label="主菜单">
+  <button data-view="overview" aria-current="page"><svg><use href="#i-home"/></svg>概览</button>
+  <button data-view="tailscale"><svg><use href="#i-net"/></svg>Tailscale<span id="unsaved" hidden></span></button>
+  <button data-view="diagnostics"><svg><use href="#i-pulse"/></svg>诊断</button>
+</nav>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+  <div class="card">
+    <h2 id="confirm-title">确认操作</h2><p id="confirm-info"></p>
+    <div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">继续</button></div>
+  </div>
+</div>
+</body>
 </html>

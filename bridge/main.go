@@ -118,7 +118,7 @@ func (m module) hashes() (obj, error) {
 	return out, nil
 }
 
-var keyPattern = regexp.MustCompile("(?i)tskey-[a-z0-9_.-]+")
+var keyPattern = regexp.MustCompile("(?i)(?:tskey|hskey)-[a-z0-9_.-]+")
 var urlPattern = regexp.MustCompile("(?i)https?://[^\\s\"'<>]+")
 var secretLine = regexp.MustCompile("(?i)(auth-key|authorization|password|secret|access_token)([\"']?\\s*[:=]\\s*)[^\\r\\n,}]*")
 
@@ -135,7 +135,41 @@ func (m module) clean(s string) string {
 	return secretLine.ReplaceAllString(s, "${1}${2}[redacted]")
 }
 
+func scrubResult(value any, secrets []string) any {
+	switch v := value.(type) {
+	case string:
+		for _, secret := range secrets {
+			if secret != "" {
+				v = strings.ReplaceAll(v, secret, "[redacted]")
+			}
+		}
+		v = keyPattern.ReplaceAllString(v, "[redacted]")
+		v = urlPattern.ReplaceAllString(v, "[URL]")
+		return secretLine.ReplaceAllString(v, "${1}${2}[redacted]")
+	case []any:
+		for i := range v {
+			v[i] = scrubResult(v[i], secrets)
+		}
+	case obj:
+		for k := range v {
+			switch strings.ToLower(k) {
+			case "auth-key", "secret", "password", "authorization", "access_token":
+				v[k] = "[redacted]"
+			default:
+				v[k] = scrubResult(v[k], secrets)
+			}
+		}
+	}
+	return value
+}
+
 func (m module) validate(path string) (obj, error) {
+	var secrets []string
+	if raw, e := readRegular(path); e == nil {
+		if d, e := parse(raw); e == nil {
+			secrets = []string{d.text("mesh", "tailscale", "auth-key"), d.text("secret")}
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.core, "-t", "-c", path)
@@ -155,10 +189,10 @@ func (m module) validate(path string) (obj, error) {
 		var j obj
 		if json.Unmarshal([]byte(data), &j) == nil && j != nil {
 			for k, v := range j {
-				result[k] = v
+				result[k] = scrubResult(v, secrets)
 			}
 		} else {
-			result["diagnostic"] = m.clean(strings.TrimSpace(data))
+			result["diagnostic"] = scrubResult(strings.TrimSpace(data), secrets)
 		}
 	}
 	if ctx.Err() != nil {
@@ -169,7 +203,7 @@ func (m module) validate(path string) (obj, error) {
 		if why == "" {
 			why = e.Error()
 		}
-		return result, fmt.Errorf("concord -t: %s", m.clean(why))
+		return result, fmt.Errorf("concord -t: %s", scrubResult(why, secrets))
 	}
 	raw, err := readRegular(path)
 	if err != nil {
@@ -192,9 +226,12 @@ func (m module) change(action string, patch []byte) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
-	d, err := parse(current)
-	if err != nil {
-		return nil, err
+	var d *document
+	if action != "rollback" {
+		d, err = parse(current)
+		if err != nil {
+			return nil, err
+		}
 	}
 	backup := m.conf + ".bak"
 	switch action {
@@ -302,6 +339,8 @@ func (m module) runCommand(args []string) (any, error) {
 		return m.status()
 	case "login":
 		return m.mesh('L')
+	case "open_login", "open_dashboard":
+		return m.open(args[0])
 	case "ready":
 		return m.ready()
 	case "logs":
@@ -340,21 +379,20 @@ func main() {
 		if d.text("mesh", "tailscale", "magic-dns") == "false" {
 			dns = "off"
 		}
-		fmt.Println(port(d.text("tun", "mtu")), dns)
+		mesh, fake := "off", "off"
+		if d.text("mesh", "tailscale", "enable") == "true" {
+			mesh = "on"
+		}
+		if d.text("dns", "enhanced-mode") == "fake-ip" && d.text("dns", "fake-ip-range6") == "fdfe:dcba:9876::/64" {
+			fake = "on"
+		}
+		fmt.Println(port(d.text("tun", "mtu")), dns, mesh, fake)
 		return
 	}
 	data, e := m.runCommand(os.Args[1:])
 	out := obj{"ok": e == nil, "data": data, "error": nil}
 	if e != nil {
 		out["error"] = m.clean(e.Error())
-		// Exclude raw validation streams that may echo a just-submitted credential.
-		if values, ok := data.(obj); ok {
-			for k := range values {
-				if k != "warnings" && k != "exitCode" && k != "concord" && k != "libconcord_tsnet.so" {
-					delete(values, k)
-				}
-			}
-		}
 	}
 	if err = json.NewEncoder(os.Stdout).Encode(out); err != nil || e != nil {
 		os.Exit(1)

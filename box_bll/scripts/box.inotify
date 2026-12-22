@@ -39,7 +39,7 @@ HOSTS_FILE="/data/adb/box_bll/clash/etc/hosts"
 SYSTEM_HOSTS="/system/etc/hosts"
 
 service_control() {
-    [ -f "${box_path}/manual" ] && return 0
+    [ -f "${box_path}/manual" ] && [ "$EVENT" != "n" ] && return 0
     [ "${MONITOR_FILE}" = "disable" ] || return 0
 
     case "${EVENT}" in

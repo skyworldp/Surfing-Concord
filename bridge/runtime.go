@@ -3,13 +3,16 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -53,7 +56,48 @@ func (m module) mesh(kind byte) (obj, error) {
 	if why, ok := result["requestError"].(string); ok {
 		return nil, errors.New(why)
 	}
+	if why, ok := result["error"].(string); ok && why != "" {
+		result["error"] = m.clean(why)
+	}
+	if login, ok := result["login"].(obj); ok {
+		if why, ok := login["error"].(string); ok {
+			login["error"] = m.clean(why)
+		}
+	}
 	return result, nil
+}
+
+// Keep remote content out of the privileged manager WebView. Both destinations
+// come from the running service, never a URL submitted by the JavaScript caller.
+func (m module) open(kind string) (obj, error) {
+	var link string
+	if kind == "open_login" {
+		info, err := m.mesh('S')
+		if err != nil {
+			return nil, err
+		}
+		login, _ := info["login"].(obj)
+		link, _ = login["url"].(string)
+	} else {
+		status, err := m.status()
+		if err != nil {
+			return nil, err
+		}
+		link, _ = status["controller"].(string)
+	}
+	u, err := url.Parse(link)
+	if err != nil || u.User != nil || u.Hostname() == "" || len(link) > 8192 ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+		return nil, errors.New("no safe URL available")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/system/bin/am", "start", "--user", "current",
+		"-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d", link).CombinedOutput()
+	if err != nil || strings.Contains(string(output), "Error:") {
+		return nil, errors.New("系统未能打开浏览器，请手动复制地址")
+	}
+	return obj{"opened": true}, nil
 }
 
 func (m module) api(d *document, method, path string) (obj, error) {
@@ -152,8 +196,13 @@ func (m module) ready() (obj, error) {
 			p := port(d.text("tproxy-port"))
 			add("tcp", p)
 			add("udp", p)
+			add("tcp", port(d.text("redir-port")))
 		case "REDIRECT", "MIXED":
 			add("tcp", port(d.text("redir-port")))
+			if os.Getenv("SC_METHOD") == "REDIRECT" {
+				add("tcp", port(d.text("tproxy-port")))
+				add("udp", port(d.text("tproxy-port")))
+			}
 		}
 	}
 	held := sockets(pid)
@@ -223,6 +272,9 @@ func (m module) status() (obj, error) {
 	}
 	if _, e := os.Stat(m.state + "/wifi_bypassed"); e == nil {
 		out["wifiBypassed"] = true
+	}
+	if gate == "arm" {
+		out["redirect6"] = readFlag(m.state + "/redirect6")
 	}
 	return out, nil
 }

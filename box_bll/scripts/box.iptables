@@ -45,12 +45,12 @@ audit() {
 
 check_tproxy_support() {
   # Probe an unreferenced chain. Do not attach a trial rule to live traffic.
-  local rc=0
-  "$SYS_IPTABLES" -w 5 -t mangle -N SC_PROBE || return 1
-  "$SYS_IPTABLES" -w 5 -t mangle -A SC_PROBE -p tcp -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$mark_id" || rc=1
-  "$SYS_IPTABLES" -w 5 -t mangle -A SC_PROBE -p udp -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$mark_id" || rc=1
-  "$SYS_IPTABLES" -w 5 -t mangle -F SC_PROBE
-  "$SYS_IPTABLES" -w 5 -t mangle -X SC_PROBE
+  local rc=0 cmd="${1:-$SYS_IPTABLES}"
+  "$cmd" -w 5 -t mangle -N SC_PROBE || return 1
+  "$cmd" -w 5 -t mangle -A SC_PROBE -p tcp -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$mark_id" || rc=1
+  "$cmd" -w 5 -t mangle -A SC_PROBE -p udp -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$mark_id" || rc=1
+  "$cmd" -w 5 -t mangle -F SC_PROBE
+  "$cmd" -w 5 -t mangle -X SC_PROBE
   return "$rc"
 }
 
@@ -1146,6 +1146,7 @@ surfing_rules_present() {
 "
   done
   [ -s "$state_dir/tun.name" ] && return 0
+  [ -e "$state_dir/ula.routes" ] && return 0
   printf '%s' "$dump" | grep -qE 'SC_(TUN|RED)_|BOX_(EXTERNAL|LOCAL|INPUT_FILTER|BYPASS)|CLASH_DNS_(EXTERNAL|LOCAL)|DIVERT|LOCAL_IP_V[46]'
 }
 
@@ -1167,6 +1168,7 @@ destroy_all_rules() {
     iptables="${SYS_IP6TABLES} -w 100" && stop_tproxy
     iptables="${SYS_IPTABLES} -w 100" && stop_redirect
 
+    sc_ula_disable
     tun_forward_disable
     ap_dns_bypass_disable
     [ -f "${scripts_dir}/box.block" ] && "${scripts_dir}/box.block" disable >/dev/null 2>&1
@@ -1329,7 +1331,7 @@ bypass_clean() {
 }
 
 bypass_enable() {
-  local cmd table chain t_arg
+  local cmd table chain t_arg position
   bypass_clean
   for cmd in "${SYS_IPTABLES} -w 100" "${SYS_IP6TABLES} -w 100"; do
     for table in mangle nat filter; do
@@ -1342,7 +1344,11 @@ bypass_enable() {
       for table in mangle nat; do
         if $cmd -t $table -L "$chain" -n >/dev/null 2>&1; then
           while $cmd -t $table -D "$chain" -j NET_BYPASS 2>/dev/null; do :; done
-          $cmd -t $table -I "$chain" 1 -j NET_BYPASS 2>/dev/null
+          position=1
+          if $cmd -t "$table" -S "$chain" 2>/dev/null | sed -n '2p' | grep -q 'SURF_GATE_'; then
+            position=2
+          fi
+          $cmd -t "$table" -I "$chain" "$position" -j NET_BYPASS 2>/dev/null
         fi
       done
     done
@@ -1452,8 +1458,20 @@ check_rules() {
             sc_tun_check || missing="${missing} mixed-policy"
           fi
           if [ "$check_v6" = true ]; then
-            check_hook "$SYS_IP6TABLES" nat OUTPUT SC_RED_OUT || missing="${missing} redirect6-output"
-            check_hook "$SYS_IP6TABLES" nat PREROUTING SC_RED_PRE || missing="${missing} redirect6-forward"
+            case "$(cat "$state_dir/redirect6" 2>/dev/null)" in
+              tun) [ "$method" = MIXED ] || missing="${missing} mixed6" ;;
+              tproxy)
+                check_mark_rule "$ip6cmd" && check_mark_route "$ip6cmd" || missing="${missing} redirect6-route"
+                check_hook "$SYS_IP6TABLES" mangle OUTPUT BOX_LOCAL || missing="${missing} redirect6-output"
+                check_rule "$SYS_IP6TABLES" mangle BOX_EXTERNAL -p tcp -i lo -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$mark_id" || missing="${missing} redirect6-forward"
+                ;;
+              filter) check_hook "$SYS_IP6TABLES" filter OUTPUT IPV6_DISABLE || missing="${missing} redirect6-filter" ;;
+              nat)
+                check_hook "$SYS_IP6TABLES" nat OUTPUT SC_RED_OUT || missing="${missing} redirect6-output"
+                check_hook "$SYS_IP6TABLES" nat PREROUTING SC_RED_PRE || missing="${missing} redirect6-forward"
+                ;;
+              *) missing="${missing} redirect6-mode" ;;
+            esac
           fi
           ;;
         *)
@@ -1502,6 +1520,7 @@ check_rules() {
 
 check_clean() {
   local bad="" command fam
+  [ -e "$state_dir/ula.routes" ] && bad=" ula-policy-2028"
   for fam in 4 6; do
     command="$SYS_IPTABLES"; [ "$fam" = 4 ] || command="$SYS_IP6TABLES"
     check_chain "$command" mangle SC_TUN_OUT && bad="${bad} tunnel-out-$fam"
@@ -1715,7 +1734,7 @@ cleanup_failed_enable() {
 finish_enable() {
   local method="$1"
   write_method "$method"
-  if check_rules "$method"; then
+  if check_rules "$method" && sc_ula_enable; then
     iptables_phase ready
     if gate_check arm >/dev/null 2>&1; then
       printf '%s\n' "arm" > "$iptables_gate_file" 2>/dev/null
@@ -1747,6 +1766,7 @@ finish_disable() {
 }
 
 can_repair() {
+  [ -f "$state_dir/user_disarmed" ] && return 1
   [ -f "${state_dir}/iptables_disabled" ] && return 1
   [ -f "${module_dir}/disable" ] && return 1
   [ -f "${box_path}/manual" ] && return 1
@@ -1938,7 +1958,7 @@ case "$1" in
 
   arm)
     if [ -e "$module_dir/disable" ] || ! probe_user_group; then iptables_unlock; exit 1; fi
-    if gate_set arm; then
+    if gate_set arm && sc_ula_enable; then
       iptables_unlock
       exit 0
     fi
@@ -1948,7 +1968,7 @@ case "$1" in
     ;;
 
   disarm)
-    if gate_set disarm; then
+    if gate_set disarm && sc_ula_disable; then
       iptables_unlock
       exit 0
     fi
@@ -2000,8 +2020,9 @@ case "$1" in
     if gate_lists_ready; then
       expected=$(cat "$iptables_gate_file" 2>/dev/null)
       [ -n "$expected" ] || exit 1
-      gate_check "$expected"
-      exit $?
+      gate_check "$expected" || exit 1
+      # netd can reset hooks or policy routes without deleting the gate chains.
+      [ "$expected" = disarm ] && exit 0
     fi
     check_rules "$(effective_method)"
     exit $?
