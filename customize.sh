@@ -14,12 +14,19 @@ NEW=/data/adb/.surfing-concord.new.$$
 PREV=/data/adb/.surfing-concord.prev.$$
 SVC=/data/adb/service.d
 if [ "$KSU" = true ] && [ "${KSU_VER_CODE:-99999}" -lt 10683 ]; then SVC=/data/adb/ksu/service.d; fi
-[ ! -L "$ROOT" ] && [ ! -L "$ROOT/clash" ] && [ ! -L "$ROOT/clash/tailscale" ] || abort "拒绝通过符号链接覆盖运行目录"
+[ ! -L "$ROOT" ] && [ ! -L "$ROOT/clash" ] && [ ! -L "$ROOT/clash/tailscale" ] &&
+    [ ! -L "$ROOT/clash/config.yaml" ] && [ ! -L "$ROOT/scripts" ] || abort "拒绝通过符号链接覆盖运行目录"
 if [ -d "$ROOT" ] && [ ! -f "$ROOT/scripts/box.config" ]; then abort "检测到非 Surfing 数据目录，未覆盖"; fi
 mkdir -p "$SVC" || abort "无法创建 service.d"
 mkdir "$NEW" || abort "无法建立临时目录"
+RESTORE_SERVICE=0
 bail() {
     rm -rf "$NEW"
+    if [ "$RESTORE_SERVICE" = 1 ] && [ -x "$ROOT/scripts/box.service" ]; then
+        export TMPDIR="$ROOT/run/tmp"
+        "$ROOT/scripts/box.service" start >> "$ROOT/run/restore-after-install.log" 2>&1 ||
+            ui_print "- 旧服务未能自动恢复，请检查 run/restore-after-install.log"
+    fi
     abort "$1"
 }
 cp -af "$MODPATH/box_bll/." "$NEW/" || bail "无法暂存模块"
@@ -54,16 +61,41 @@ if [ -d "$ROOT" ]; then
           {split($0,f,"="); if(f[1] in old) print old[f[1]]; else print $0}
         ' "$ROOT/scripts/box.config" "$NEW/scripts/box.config" > "$NEW/scripts/box.config.next" || bail "选项迁移失败"
         /system/bin/sh -n "$NEW/scripts/box.config.next" || bail "旧选项无法迁移"
-        mv "$NEW/scripts/box.config.next" "$NEW/scripts/box.config"
-        cp -p "$ROOT/scripts/box.config" "$NEW/scripts/box.config.previous"
+        mv "$NEW/scripts/box.config.next" "$NEW/scripts/box.config" || bail "无法应用迁移选项"
+        cp -p "$ROOT/scripts/box.config" "$NEW/scripts/box.config.previous" || bail "无法备份用户选项"
     fi
     for name in block.list manual no-hosts .tile-installed; do
         if [ -f "$ROOT/$name" ]; then cp -p "$ROOT/$name" "$NEW/$name" || bail "复制用户选项失败"; fi
     done
     if [ -f "$ROOT/clash/config.yaml" ]; then
-        "$NEW/bin/concord" -t -c "$ROOT/clash/config.yaml" > "$NEW/run/upgrade-check.log" 2>&1 || bail "原配置不兼容，升级中止，现有服务和用户配置未改变"
+        # Test a private copy with the exact port, TUN, controller and mesh
+        # constraints used at boot. The running service still owns its profile.
+        cp -p "$ROOT/clash/config.yaml" "$NEW/run/upgrade-input.yaml" || bail "无法暂存原配置"
+        if [ ! -f "$ROOT/.surfing-concord" ] &&
+           (cd "$NEW/run" && echo 'a7ee06d11667b75afc5535dd21d2bc9c973f7f8d88376c35b7368965180e4b31  upgrade-input.yaml' | ../bin/busybox sha256sum -c - >/dev/null); then
+            ui_print "- 检测到未修改的 Surfing 默认配置，保留原件并切换到 Concord 模板"
+            stock=1
+        else
+            stock=0
+            cp -p "$NEW/run/upgrade-input.yaml" "$NEW/clash/config.yaml" || bail "无法暂存用户配置"
+        fi
+        /system/bin/sh -c '
+            . "$1/scripts/box.config" || exit 1
+            export SC_METHOD="$proxy_method" SC_MODE="$proxy_mode" SC_TUN="$tun_device"
+            export SC_DNS="$clash_dns_port" SC_REDIR="$redir_port" SC_TPROXY="$tproxy_port"
+            unset CONCORD_TSNET_LIB LD_PRELOAD LD_LIBRARY_PATH
+            exec "$1/bin/scctl" prepare
+        ' upgrade "$NEW" > "$NEW/run/upgrade-check.log" 2>&1 ||
+            bail "原配置不兼容，升级中止，现有服务和用户配置未改变"
+        "$NEW/bin/busybox" cmp -s "$NEW/run/upgrade-input.yaml" "$ROOT/clash/config.yaml" || bail "配置在升级中被修改，请重试"
     fi
     if [ -x "$ROOT/scripts/box.service" ]; then
+        for pidfile in "$ROOT/run/concord.pid" "$ROOT/run/clash.pid"; do
+            [ -s "$pidfile" ] || continue
+            pid=$(cat "$pidfile")
+            case "$pid" in ''|*[!0-9]*) continue ;; esac
+            case "$(readlink "/proc/$pid/exe")" in "$ROOT/bin/concord"|"$ROOT/bin/clash") RESTORE_SERVICE=1 ;; esac
+        done
         "$ROOT/scripts/box.service" stop > "$NEW/run/previous-stop.log" 2>&1 || bail "旧服务未能安全停止"
         "$ROOT/scripts/box.iptables" disable >> "$NEW/run/previous-stop.log" 2>&1 || bail "旧规则未能清理"
     fi
@@ -71,9 +103,17 @@ if [ -d "$ROOT" ]; then
         # Stop before copying database files. Keep bundled dashboard current.
         for item in "$ROOT"/clash/* "$ROOT"/clash/.[!.]*; do
             [ -e "$item" ] || continue
-            case "${item##*/}" in webroot|config.example.yaml|log) continue;; esac
+            case "${item##*/}" in webroot|config.example.yaml|config.yaml|log) continue;; esac
             cp -af "$item" "$NEW/clash/" || bail "复制用户数据失败"
         done
+        if [ -f "$NEW/run/upgrade-input.yaml" ]; then
+            "$NEW/bin/busybox" cmp -s "$NEW/run/upgrade-input.yaml" "$ROOT/clash/config.yaml" || bail "原服务退出时配置变动，请重试"
+            if [ "${stock:-0}" = 1 ] || ! "$NEW/bin/busybox" cmp -s "$NEW/run/upgrade-input.yaml" "$NEW/clash/config.yaml"; then
+                mv -f "$NEW/run/upgrade-input.yaml" "$NEW/clash/config.yaml.pre-concord" || bail "无法保存迁移前的配置"
+            else
+                rm -f "$NEW/run/upgrade-input.yaml"
+            fi
+        fi
         if [ -d "$ROOT/clash/webroot" ]; then
             for item in "$ROOT"/clash/webroot/*; do
                 [ -e "$item" ] || continue
@@ -83,7 +123,8 @@ if [ -d "$ROOT" ]; then
     fi
 fi
 chmod 700 "$NEW" "$NEW/run" "$NEW/run/tmp" "$NEW/clash" "$NEW/clash/tailscale"
-chmod 600 "$NEW"/clash/config*.yaml* "$NEW/scripts/box.config"
+find "$NEW/clash" -maxdepth 1 -type f -name 'config*.yaml*' -exec chmod 600 {} \;
+chmod 600 "$NEW/scripts/box.config"
 find "$NEW/clash/tailscale" -type d -exec chmod 700 {} \;
 find "$NEW/clash/tailscale" -type f -exec chmod 600 {} \;
 : > "$NEW/.surfing-concord"

@@ -13,14 +13,15 @@ for proc in /proc/[0-9]*/cmdline; do
             pid=${proc%/*}; pid=${pid##*/}; [ "$pid" = "$$" ] || kill "$pid" 2>/dev/null ;;
     esac
 done
-"$root/scripts/box.service" stop >"$root/run/uninstall.log" 2>&1
+"$root/scripts/box.service" stop >"$root/run/uninstall.log" 2>&1 ||
+    "$root/scripts/box.service" stop >>"$root/run/uninstall.log" 2>&1 || exit 1
 "$root/scripts/box.iptables" check-clean >>"$root/run/uninstall.log" 2>&1 ||
     "$root/scripts/box.iptables" disable >>"$root/run/uninstall.log" 2>&1
 if [ -f "$root/clash/etc/hosts" ] && [ "$(stat -c '%d:%i' "$root/clash/etc/hosts")" = "$(stat -c '%d:%i' /system/etc/hosts)" ]; then
     umount -l /system/etc/hosts 2>/dev/null
 fi
 rm -f /dev/.surf_svc_boot
-if "$root/scripts/box.iptables" check-clean >/dev/null 2>&1; then
+if [ ! -e "$root/run/concord.pid" ] && "$root/scripts/box.iptables" check-clean >/dev/null 2>&1; then
     rm -rf /dev/.surfing /data/adb/box_bll
 else
     echo "Surfing cleanup incomplete. See /data/adb/box_bll/run/uninstall.log" >&2

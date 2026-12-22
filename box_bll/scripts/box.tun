@@ -5,6 +5,74 @@
 sc_table=2025
 sc_mark=16777216/16777216
 
+# Android can reflect the TPROXY mark on TCP replies. Unmarked datagrams may
+# instead follow the upstream netId. Prefer non-default, directly connected
+# routes for the local root responder, never for forwarded packets or apps.
+# 97 is netd's local_network. On some kernels only main has the link route.
+sc_reply_families() {
+    [ "$enable_ap_proxy" = true ] || return 0
+    if [ "$1" = TPROXY ]; then
+        echo 4
+        [ "$ipv6" != enable ] || echo 6
+    elif [ "$(cat "$state_dir/redirect6" 2>/dev/null)" = tproxy ]; then
+        echo 6
+    fi
+}
+sc_reply_rules() {
+    local op="$1" f="$2" net rc=0
+    # RFC1918 only. Never treat 100.64/10 or 198.18/16 as a return path.
+    if [ "$f" = 4 ]; then
+        for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+            "$SYS_IP" -4 rule "$op" iif lo uidrange 0-0 to "$net" pref 2022 lookup 97 suppress_prefixlength 7 || rc=1
+            "$SYS_IP" -4 rule "$op" iif lo uidrange 0-0 to "$net" pref 2023 lookup main suppress_prefixlength 7 || rc=1
+        done
+    else
+        # IPv6 tethering may use a public /64. Exclude our virtual ranges
+        # before consulting any link route, including an overly broad ULA.
+        for net in fd7a:115c:a1e0::/48 fdfe:dcba:9876::/64; do
+            "$SYS_IP" -6 rule "$op" iif lo uidrange 0-0 to "$net" pref 2021 goto 2024 || rc=1
+        done
+        "$SYS_IP" -6 rule "$op" iif lo uidrange 0-0 pref 2022 lookup 97 suppress_prefixlength 47 || rc=1
+        "$SYS_IP" -6 rule "$op" iif lo uidrange 0-0 pref 2023 lookup main suppress_prefixlength 47 || rc=1
+    fi
+    return "$rc"
+}
+sc_reply_count() {
+    "$SYS_IP" "-$1" rule show | awk '/^202[123]:/ && /iif lo uidrange 0-0/ && (/goto 2024/ || /suppress_prefixlength (7|47)( |$)/) {n++} END {print n+0}'
+}
+sc_reply_disable() {
+    local f
+    for f in 4 6; do
+        [ -f "$state_dir/reply.$f" ] || continue
+        sc_reply_rules del "$f" 2>/dev/null
+        [ "$(sc_reply_count "$f")" = 0 ] || return 1
+        rm -f "$state_dir/reply.$f"
+    done
+    return 0
+}
+sc_reply_enable() {
+    local f
+    sc_reply_disable || return 1
+    for f in $(sc_reply_families "$1"); do
+        if [ "$(sc_reply_count "$f")" != 0 ]; then
+            log Error "已有相同的 IPv$f 回程规则，保留原规则并取消接管"
+            return 1
+        fi
+        : > "$state_dir/reply.$f" || return 1
+        sc_reply_rules add "$f" || return 1
+    done
+    return 0
+}
+sc_reply_check() {
+    local f expected
+    for f in $(sc_reply_families "$1"); do
+        expected=6
+        [ "$f" = 4 ] || expected=4
+        [ -f "$state_dir/reply.$f" ] && [ "$(sc_reply_count "$f")" = "$expected" ] || return 1
+    done
+    return 0
+}
+
 # A socket needs an initial route before OUTPUT can mark it. IPv4-only Android
 # networks otherwise return ENETUNREACH even for an online IPv6 Tailnet peer.
 # Run after netd's normal lookups and just before its final unreachable rule.
@@ -104,6 +172,19 @@ sc_base_rules() {
 sc_attach() {
     sc_ipt -I PREROUTING 1 -j "$sc_pre" && sc_ipt -I OUTPUT 1 -j "$sc_local"
 }
+sc_tun_forwarding() {
+    # netd owns system forwarding and the tethering interfaces. Only change
+    # our non-persistent TUN. Recent kernels also have force_forwarding.
+    local key dir="/proc/sys/net/ipv$1/conf/$tun_device"
+    for key in forwarding force_forwarding; do
+        [ -f "$dir/$key" ] || continue
+        [ "$(cat "$dir/$key" 2>/dev/null)" = 1 ] && continue
+        if ! echo 1 > "$dir/$key"; then
+            log Warn "无法设置 $tun_device IPv$1 $key，共享转发依赖系统热点"
+        fi
+    done
+    return 0
+}
 sc_tun_family() {
     local sc_family="$1" sc_kind=mangle sc_cmd="$SYS_IPTABLES"
     local sc_local=SC_TUN_OUT sc_pre=SC_TUN_PRE sc_lan=SC_TUN_LAN
@@ -139,6 +220,7 @@ sc_tun_family() {
     "$SYS_IP" "-$sc_family" route add default dev "$tun_device" table "$sc_table" || return 1
     "$SYS_IP" "-$sc_family" rule add fwmark "$sc_mark" lookup "$sc_table" pref "$sc_table" || return 1
     if [ "$enable_ap_proxy" = true ]; then
+        sc_tun_forwarding "$sc_family"
         "$SYS_IP" "-$sc_family" rule add iif "$tun_device" lookup main suppress_prefixlength 0 pref 2026 || return 1
         "$SYS_IP" "-$sc_family" rule add iif "$tun_device" lookup 97 pref 2027 || return 1
         "$sc_cmd" -w 10 -I FORWARD -o "$tun_device" -j ACCEPT || return 1
@@ -189,6 +271,11 @@ tun_forward_enable() {
     read -r mtu magic < "$run_path/network" || return 1
     case "$mtu" in ''|*[!0-9]*) return 1 ;; esac
     wait_tun_device || return 1
+    if [ ! -e "/sys/class/net/$tun_device/tun_flags" ] &&
+        ! "$SYS_IP" -d link show dev "$tun_device" | grep -q '^[[:space:]]*tun '; then
+        log Error "拒绝配置非 TUN 设备 $tun_device"
+        return 1
+    fi
     "$SYS_IP" link set dev "$tun_device" mtu "$mtu" up || return 1
     "$SYS_IP" -4 addr replace 198.18.0.1/30 dev "$tun_device" || return 1
     printf '%s\n' "$tun_device" > "$state_dir/tun.name"

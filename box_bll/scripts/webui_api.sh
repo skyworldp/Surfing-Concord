@@ -77,6 +77,8 @@ case "$1" in
                 run "$ctl" verify && run "$ctl" ready || err "内核未就绪，拒绝接管流量"
                 run "$fw" arm || err "无法启用规则"
                 rm -f "$state_dir/user_disarmed"
+                # The Wi-Fi handler may need to acquire its own service lock.
+                service_unlock
                 run "$dir/ctr.inotify" w force
                 ;;
             disarm) run "$fw" disarm || err "无法暂停规则"; : > "$state_dir/user_disarmed" ;;

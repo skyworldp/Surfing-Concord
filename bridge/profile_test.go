@@ -133,12 +133,38 @@ func TestRejectedPatches(t *testing.T) {
 		`{"ephemeral":true}`, `{"state-dir":"../outside"}`, `{"dialer-proxy":"TAILSCALE"}`, `{"hostname":"x\ny"}`, `{"routing-mark":16777216}`,
 		`{"inbound":{"tcp":null}}`, `{"inbound":{"tcp":["22"]}}`, `{"inbound":{"tcp":[0]}}`, `{"inbound":{"udp":[65536]}}`,
 		`{"inbound":{"udp":[53,53]}}`, `{"inbound":{"http":[8080]}}`, `{"inbound":{"tcp":[9090]}}`, `{"inbound":{"udp":[1536]}}`,
-		`{"inbound":{"udp":[1053]}}`, `{"inbound":{"tcp":[7891]}}`, `{"inbound":{"tcp":[7890]}}`,
+		`{"inbound":{"udp":[1053]}}`, `{"inbound":{"tcp":[7891]}}`, `{"inbound":{"tcp":[7890]}}`, `{"inbound":{"udp":[7891]}}`,
 		`{"control-url":"http://example.invalid/"}`, `{"control-url":"https://user@example.invalid/"}`} {
 		d := decode(t, sample)
 		if d.tsSet([]byte(bad)) == nil && d.policy() == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestLegacyUpgrade(t *testing.T) {
+	t.Setenv("SC_METHOD", "TPROXY")
+	t.Setenv("SC_MODE", "blacklist")
+	t.Setenv("SC_TUN", "Meta")
+	t.Setenv("SC_TPROXY", "1536")
+	t.Setenv("SC_REDIR", "7891")
+	t.Setenv("SC_DNS", "1053")
+	original := strings.Replace(sample, "127.0.0.1:9090", "0.0.0.0:19245", 1) +
+		"p: &p\n  type: http\nproxy-providers:\n" +
+		"  \"1.主要地址\":\n    <<: *p\n    url: https://example.invalid/keep # abc\n" +
+		"  \"2.备用地址\":\n    <<: *p\n    url: 此处引入您的Clash订阅链接地址\n" +
+		"  \"3.额外地址\":\n    <<: *p\n    url: 此处引入您的Clash订阅链接地址\n"
+	d := decode(t, original)
+	if err := d.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if d.text("external-controller") != "127.0.0.1:19245" || bytes.Count(d.raw, []byte("type: inline # SC_PROVIDER")) != 2 ||
+		!bytes.Contains(d.raw, []byte("    <<: *p\n    url: https://example.invalid/keep # abc\n")) {
+		t.Fatal("failed to migrate old controller and provider slots")
+	}
+	second := decode(t, strings.Replace(string(d.raw), "此处引入您的Clash订阅链接地址", "https://example.invalid/new", 1))
+	if err := second.prepare(); err != nil || second.text("proxy-providers", "2.备用地址", "type") != "http" {
+		t.Fatal("failed to enable a newly populated provider")
 	}
 }
 

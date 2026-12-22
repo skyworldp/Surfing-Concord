@@ -1164,6 +1164,7 @@ destroy_all_rules() {
             $cmd $t_arg -X NET_BYPASS
         done
     done
+    sc_reply_disable
     iptables="${SYS_IPTABLES} -w 100" && stop_tproxy
     iptables="${SYS_IP6TABLES} -w 100" && stop_tproxy
     iptables="${SYS_IPTABLES} -w 100" && stop_redirect
@@ -1414,6 +1415,7 @@ check_rules() {
 
   [ "${ipv6}" = "enable" ] && check_v6="true"
 
+  sc_reply_check "$method" || missing="${missing} tether-reply"
   case "$method" in
     TUN)
       sc_tun_check || missing="${missing} tun-policy"
@@ -1522,6 +1524,7 @@ check_clean() {
   local bad="" command fam
   [ -e "$state_dir/ula.routes" ] && bad=" ula-policy-2028"
   for fam in 4 6; do
+    [ -e "$state_dir/reply.$fam" ] && bad="${bad} tether-reply-$fam"
     command="$SYS_IPTABLES"; [ "$fam" = 4 ] || command="$SYS_IP6TABLES"
     check_chain "$command" mangle SC_TUN_OUT && bad="${bad} tunnel-out-$fam"
     check_chain "$command" mangle SC_TUN_PRE && bad="${bad} tunnel-pre-$fam"
@@ -1734,7 +1737,7 @@ cleanup_failed_enable() {
 finish_enable() {
   local method="$1"
   write_method "$method"
-  if check_rules "$method" && sc_ula_enable; then
+  if sc_reply_enable "$method" && check_rules "$method" && sc_ula_enable; then
     iptables_phase ready
     if gate_check arm >/dev/null 2>&1; then
       printf '%s\n' "arm" > "$iptables_gate_file" 2>/dev/null
@@ -1958,7 +1961,8 @@ case "$1" in
 
   arm)
     if [ -e "$module_dir/disable" ] || ! probe_user_group; then iptables_unlock; exit 1; fi
-    if gate_set arm && sc_ula_enable; then
+    method=$(effective_method)
+    if sc_reply_enable "$method" && gate_set arm && sc_ula_enable && check_rules "$method"; then
       iptables_unlock
       exit 0
     fi
@@ -1968,7 +1972,7 @@ case "$1" in
     ;;
 
   disarm)
-    if gate_set disarm && sc_ula_disable; then
+    if gate_set disarm && sc_ula_disable && sc_reply_disable; then
       iptables_unlock
       exit 0
     fi

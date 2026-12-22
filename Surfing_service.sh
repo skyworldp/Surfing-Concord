@@ -5,12 +5,15 @@ if [ "${SURFING_SERVICE_SHELL:-}" != "mksh" ]; then
     exec /system/bin/sh "$0" "$@"
 fi
 
-if [ "${1:-}" != "--now" ] && [ -f /dev/.surf_svc_boot ]; then
-    exit 0
-fi
-: > /dev/.surf_svc_boot
-
 umask 077
+# service.d and service.sh can start concurrently. Noclobber claims the boot
+# marker atomically, without an interval between checking and creating it.
+if [ "${1:-}" != "--now" ]; then
+    (set -C; : > /dev/.surf_svc_boot) 2>/dev/null || exit 0
+else
+    : > /dev/.surf_svc_boot
+fi
+
 export PATH="/data/adb/box_bll/bin:$PATH"
 
 BASE_MODULES_DIR="/data/adb/modules"

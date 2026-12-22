@@ -76,8 +76,8 @@ get_current_ssid() {
     if [ -z "$SSID" ]; then
         SSID=$(dumpsys wifi 2>/dev/null | awk '
             /mWifiInfo/ {
-                if (match($0, /SSID: /)) {
-                    s = substr($0, RSTART+6)
+                if (match($0, /(^|[ ,])SSID: /)) {
+                    s = substr($0, RSTART+RLENGTH)
                     sub(/,.*/, "", s)
                     sub(/^"/, "", s)
                     sub(/"$/, "", s)
@@ -187,26 +187,11 @@ log_current_config() {
     fi
 }
 
-bssid=$(get_current_bssid)
-ssid=$(get_current_ssid)
-current_ip=$(get_current_ip)
-if [ "$bssid" != "unknown" ] || [ "$ssid" != "unknown" ]; then
-    wifi_status="wifi"
-else
-    wifi_status="not_wifi"
-fi
-
-date +%s > "$last_check_file"
-
 bypass_rules_present() {
     "${BOX_IPTABLES}" bypass-present >/dev/null 2>&1
 }
 
 bypass_stop_service() {
-    [ "$from_iptables" = "1" ] && {
-        log_msg "[DEBUG] Rules just applied; skip service stop."
-        return 0
-    }
     if [ -f "${variab_dir}/wifi_bypassed" ] && [ -z "$(pidof "${bin_name}")" ]; then
         return 0
     fi
@@ -229,6 +214,11 @@ bypass_stop_service() {
     service_unlock
     log_msg "[ERROR] Failed to disarm proxy rules; bypass stop incomplete."
     return 1
+}
+
+schedule_wifi_recheck() {
+    [ "$enable_network_service_control" = "true" ] || return 0
+    setsid /system/bin/sh -c 'sleep 3; BOX_IPTABLES_ACTIVE=0 /system/bin/sh "$0" w force' "${scripts_dir}/ctr.inotify" >/dev/null 2>&1 &
 }
 
 bypass_resume_service() {
@@ -258,6 +248,7 @@ bypass_resume_service() {
         rm -f "${variab_dir}/wifi_bypassed"
         log_msg "[INFO] Proxy rules resumed."
         service_unlock
+        schedule_wifi_recheck
         return 0
     fi
     "${BOX_IPTABLES}" enable >> "${RUN_LOG}" 2>> "${ERR_LOG}"
@@ -266,6 +257,7 @@ bypass_resume_service() {
         rm -f "${variab_dir}/wifi_bypassed"
         log_msg "[INFO] Proxy rules resumed."
         service_unlock
+        schedule_wifi_recheck
         return 0
     fi
     service_unlock
@@ -472,4 +464,24 @@ if [ "$enable_network_service_control" != "true" ]; then
     exit $?
 fi
 
+# Mirror Surfing #337. Android can publish rt_tables before Wi-Fi metadata.
+# Do not query the Wi-Fi service at all when this feature is disabled.
+bssid=$(get_current_bssid)
+ssid=$(get_current_ssid)
+current_ip=$(get_current_ip)
+for _retry in 1 2; do
+    if [ "$bssid" != "unknown" ] && [ "$ssid" != "unknown" ]; then
+        break
+    fi
+    sleep 0.5
+    bssid=$(get_current_bssid)
+    ssid=$(get_current_ssid)
+    current_ip=$(get_current_ip)
+done
+if [ "$bssid" != "unknown" ] || [ "$ssid" != "unknown" ]; then
+    wifi_status="wifi"
+else
+    wifi_status="not_wifi"
+fi
+date +%s > "$last_check_file"
 check_module_service

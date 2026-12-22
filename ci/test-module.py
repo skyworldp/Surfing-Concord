@@ -9,6 +9,7 @@ scripts = root/"box_bll/scripts"
 config = (scripts/"box.config").read_text()
 profile = (root/"box_bll/clash/config.yaml").read_text()
 assert "external-controller: 127.0.0.1:9090" in profile
+assert 'lan-allowed-ips: [127.0.0.0/8, "::1/128"]' in profile
 assert "routing-mark: 0 " in profile
 assert "    state-dir: tailscale" in profile
 assert re.search(r"(?m)^    auth-key: \"\"$",profile)

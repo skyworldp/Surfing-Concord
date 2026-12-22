@@ -225,11 +225,31 @@ func (d *document) syncProviders() error {
 	for i := 0; i < len(providers.Content); i += 2 {
 		key := providers.Content[i].Value
 		n := d.get("proxy-providers", key, "type")
+		link := strings.TrimSpace(d.text("proxy-providers", key, "url"))
+		// Old Surfing profiles inherit HTTP from *p even for empty slots.
+		// Only override a known, unused slot. Do not re-encode the merge,
+		// subscription, override block, or an arbitrary custom provider.
+		if n == nil && link == "此处引入您的Clash订阅链接地址" &&
+			slices.Contains([]string{"1.主要地址", "2.备用地址", "3.额外地址"}, key) {
+			p := d.get("proxy-providers", key)
+			inherited := field(p, "<<")
+			if p != nil && p.Style == 0 && p.Anchor == "" && inherited != nil && inherited.Kind == yaml.AliasNode && inherited.Value == "p" {
+				pos := d.starts[p.Content[0].Line-1]
+				indent := strings.Repeat(" ", p.Content[0].Column-1)
+				eol := "\n"
+				if bytes.Contains(d.raw, []byte("\r\n")) {
+					eol = "\r\n"
+				}
+				if err := d.splice(pos, pos, indent+"type: inline # SC_PROVIDER"+eol); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if n == nil || n.Style != 0 || n.Anchor != "" || n.LineComment != "# SC_PROVIDER" ||
 			(n.Value != "inline" && n.Value != "http") {
 			continue
 		}
-		link := strings.TrimSpace(d.text("proxy-providers", key, "url"))
 		kind := "inline"
 		if link != "" && link != "此处引入您的Clash订阅链接地址" {
 			u, err := url.Parse(link)
@@ -278,9 +298,10 @@ func (d *document) policy() error {
 		return errors.New("mesh routing-mark overlaps the capture bit")
 	}
 	for proto, ports := range ts["inbound"].(map[string][]int) {
-		reserved := []int{port(d.text("mixed-port")), port(d.text("tproxy-port")), port(d.text("socks-port")), port(d.text("dns", "listen"))}
+		// Concord's redir listener opens both a TCP and a UDP socket.
+		reserved := []int{port(d.text("mixed-port")), port(d.text("tproxy-port")), port(d.text("redir-port")), port(d.text("socks-port")), port(d.text("dns", "listen"))}
 		if proto == "tcp" {
-			reserved = append(reserved, 1, port(d.text("redir-port")), port(d.text("port")), port(d.text("external-controller")), port(d.text("external-controller-tls")))
+			reserved = append(reserved, 1, port(d.text("port")), port(d.text("external-controller")), port(d.text("external-controller-tls")))
 		}
 		seen := make(map[int]bool)
 		for _, p := range ports {
@@ -361,8 +382,13 @@ func (d *document) prepare() error {
 	if err := d.set(mtu, "tun", "mtu"); err != nil {
 		return err
 	}
-	if d.text("external-controller") == "" || d.text("external-controller") == "0.0.0.0:9090" {
-		if err := d.set("127.0.0.1:9090", "external-controller"); err != nil {
+	ctrl := d.text("external-controller")
+	host, ctrlPort, err := net.SplitHostPort(ctrl)
+	if ctrl == "" || (err == nil && (host == "0.0.0.0" || host == "::" || host == "" || host == "localhost")) {
+		if ctrl == "" {
+			ctrlPort = "9090"
+		}
+		if err := d.set(net.JoinHostPort("127.0.0.1", ctrlPort), "external-controller"); err != nil {
 			return err
 		}
 	}

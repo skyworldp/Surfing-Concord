@@ -11,6 +11,8 @@ routing-mark: 0 # 勿复用 0x01000000，策略路由由 box.iptables 管理
 ipv6: true
 mode: Rule
 allow-lan: true
+# 为共享流量保留双栈透明监听，仅本机能使用显式 HTTP/SOCKS 入口。
+lan-allowed-ips: [127.0.0.0/8, "::1/128"]
 disable-keep-alive: true
 geodata-mode: false
 geo-auto-update: true

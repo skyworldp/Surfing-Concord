@@ -230,6 +230,11 @@ func (m module) change(action string, patch []byte) (obj, error) {
 	if action != "rollback" {
 		d, err = parse(current)
 		if err != nil {
+			// A manual edit can leave malformed YAML on disk. Report the
+			// core's structured diagnostics even when staging cannot start.
+			if action == "prepare" {
+				return m.validate(m.conf)
+			}
 			return nil, err
 		}
 	}
