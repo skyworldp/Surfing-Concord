@@ -82,10 +82,23 @@ sc_ula_disable() {
     while read -r net; do
         case "$net" in fd7a:115c:a1e0::/48|fdfe:dcba:9876::/64) ;; *) continue ;; esac
         "$SYS_IP" -6 rule del iif lo to "$net" lookup 2028 pref 31999 2>/dev/null
-        "$SYS_IP" -6 route del "$net" dev lo table 2028 2>/dev/null
+        "$SYS_IP" -6 route del local "$net" dev lo table 2028 2>/dev/null ||
+            "$SYS_IP" -6 route del "$net" dev lo table 2028 2>/dev/null
+        if "$SYS_IP" -6 route show table 2028 2>/dev/null | grep -Fq "$net dev lo "; then return 1; fi
     done < "$state_dir/ula.routes"
     if "$SYS_IP" -6 rule | grep -q '^31999:.* iif lo .*lookup 2028'; then return 1; fi
     rm -f "$state_dir/ula.routes"
+}
+sc_ula_check() {
+    local net routes rules
+    [ -s "$state_dir/ula.routes" ] || return 0
+    routes=$("$SYS_IP" -6 route show table 2028 2>/dev/null) || return 1
+    rules=$("$SYS_IP" -6 rule) || return 1
+    while read -r net; do
+        case "$routes" in *"local $net dev lo "*) ;; *) return 1 ;; esac
+        case "$rules" in *"to $net iif lo lookup 2028"*) ;; *) return 1 ;; esac
+    done < "$state_dir/ula.routes"
+    return 0
 }
 sc_ula_enable() {
     local net mtu magic mesh fake src=::1
@@ -106,10 +119,12 @@ sc_ula_enable() {
             fdfe:*) [ "$fake" = on ] || continue ;;
         esac
         printf '%s\n' "$net" >> "$state_dir/ula.routes" || return 1
-        "$SYS_IP" -6 route add "$net" dev lo src "$src" table 2028 &&
+        # Older Android kernels silently convert IPv6 unicast via lo to
+        # unreachable (-ENETUNREACH). RTN_LOCAL is valid on both 4.14 and 6.x.
+        "$SYS_IP" -6 route add local "$net" dev lo src "$src" table 2028 &&
             "$SYS_IP" -6 rule add iif lo to "$net" lookup 2028 pref 31999 || return 1
     done
-    return 0
+    sc_ula_check
 }
 
 use_tun() {

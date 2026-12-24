@@ -1,6 +1,7 @@
 """Offline invariants for the shipped root module. Run from any checkout path."""
 import ipaddress
 import re
+import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -39,6 +40,26 @@ for script in [*root.glob("*.sh"),*scripts.glob("*")]:
     raw = script.read_bytes()
     assert b"\r" not in raw and (script.name=="box.config" or raw.startswith(b"#!/system/bin/sh")), script
     assert not re.search(rb"\b(mihomo|/(?:restart|upgrade)(?!-))\b",raw), script
+
+# Run only the upstream BSSID parser, using synthetic Android dumpsys output.
+# No network, real Wi-Fi identifiers or elevated permissions are involved.
+handler = (scripts/"ctr.inotify").read_text()
+extract = handler[handler.index("get_current_bssid() {"):handler.index("get_current_ssid() {")]
+candidate = "Candidate { current connected bssid AA:BB:CC:DD:EE:FF freq 2412 }"
+other = "Candidate { current connected bssid AA:BB:00:11:EE:FF freq 2412 }"
+for mask, lines, expected in [
+    ("AA:BB:CC:DD:EE:FF", [], "aa:bb:cc:dd:ee:ff"),
+    ("02:00:00:00:00:00", [candidate], "unknown"),
+    ("A*:BB:**:**:EE:FF", [candidate], "aa:bb:cc:dd:ee:ff"),
+    ("B*:BB:**:**:EE:FF", [candidate], "unknown"),
+    ("AA:BB:**:**:EE:FF", [candidate, other], "unknown"),
+    ("AA:BB:**:**:EE:FF", [other.replace("2412", "5180"), candidate], "aa:bb:cc:dd:ee:ff"),
+]:
+    data = "\n".join([f"mWifiInfo BSSID: {mask}, Frequency: 2412", *lines, ""])
+    got = subprocess.check_output(["mksh", "-c", "dumpsys() { cat; }\n" + extract + "\nget_current_bssid"],
+                                  text=True, input=data, timeout=5).strip()
+    assert got == expected, (mask, got, expected)
+print("PASS Wi-Fi BSSID, masked, ambiguous and frequency-matched candidates")
 
 class UI(HTMLParser):
     ids = set()

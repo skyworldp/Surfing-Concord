@@ -79,7 +79,7 @@ mesh:
 | 组件 | 来源 |
 | --- | --- |
 | Concord | [fcd534e1](https://github.com/concord-net/concord/commit/fcd534e14290150415c52bff02509ad330499105)，`concord-desktop` 的 `concord` 目标 |
-| Surfing | [583fa1c9](https://github.com/GitMetaio/Surfing/commit/583fa1c9e52044119c4983c6c8717d658da3fe70)，含上游 #337 的 Wi-Fi 重试与再检查 |
+| Surfing | [9d6aa30d](https://github.com/GitMetaio/Surfing/commit/9d6aa30dcbff557ec01b43e0da1e371e09fe2cf2)，含 #337 的 Wi-Fi 重试和 #333 的 BSSID 识别、监听器与防火墙恢复 |
 | Tailscale | 上游锁定的 `github.com/sagernet/tailscale v1.106.3-sing-box-1.15-mod.1` |
 | 工具链 | Ubuntu、NDK r28c 28.2.13676358、API 29、Rust 1.100.0、Go 1.27.3、CGO |
 | 本地面板 | [Zashboard v3.30.0](https://github.com/Zephyruso/zashboard/releases/tag/v3.30.0)，打包前固定校验摘要 |

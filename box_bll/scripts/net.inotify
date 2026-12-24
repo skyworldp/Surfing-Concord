@@ -30,6 +30,13 @@ state_dir="${state_dir:-/dev/.surfing}"
 chmod 700 "${state_dir}" 2>/dev/null
 [ -w "${state_dir}" ] || log Warn "状态目录不可写: ${state_dir}"
 
+# netd may replace the file instead of updating it in place.
+if [ "$3" = rt_tables ] && [ ! -e "$module_dir/remove" ]; then
+    case "$events" in
+        *n*|*y*) ( sleep 0.3; "$scripts_dir/watchers" start >/dev/null 2>&1 ) & ;;
+    esac
+fi
+
 STATE_DIR="${state_dir}"
 LINKCLEAR_LOCK="${STATE_DIR}/linkclear.lock"
 BOOT_STABLE_FLAG="${STATE_DIR}/boot_stable.flag"
@@ -86,8 +93,10 @@ rules_add() {
         "${BOX_IPTABLES}" ipv6-refresh >> "${RUN_LOG}" 2>> "${ERR_LOG}"
 
         rule_phase=$(cat "${state_dir}/iptables.phase" 2>/dev/null)
-        if [ "$rule_phase" = "ready" ] && [ ! -f "${module_dir}/disable" ] && [ ! -f "${box_path}/manual" ]; then
-            if ! check_out=$("${BOX_IPTABLES}" check-fast 2>&1); then
+        if [ ! -f "${module_dir}/disable" ] && [ ! -f "${box_path}/manual" ] && [ ! -f "${state_dir}/iptables_disabled" ]; then
+            if [ "$rule_phase" != "ready" ]; then
+                "${BOX_IPTABLES}" repair >> "${RUN_LOG}" 2>> "${ERR_LOG}" &
+            elif ! check_out=$("${BOX_IPTABLES}" check-fast 2>&1); then
                 printf '%s\n' "${check_out}" >> "${RUN_LOG}"
                 "${BOX_IPTABLES}" repair >> "${RUN_LOG}" 2>> "${ERR_LOG}" &
             fi

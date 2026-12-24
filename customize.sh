@@ -72,7 +72,7 @@ if [ -d "$ROOT" ]; then
         # constraints used at boot. The running service still owns its profile.
         cp -p "$ROOT/clash/config.yaml" "$NEW/run/upgrade-input.yaml" || bail "无法暂存原配置"
         if [ ! -f "$ROOT/.surfing-concord" ] &&
-           (cd "$NEW/run" && echo 'a7ee06d11667b75afc5535dd21d2bc9c973f7f8d88376c35b7368965180e4b31  upgrade-input.yaml' | ../bin/busybox sha256sum -c - >/dev/null); then
+           (cd "$NEW/run" && echo 'a7ee06d11667b75afc5535dd21d2bc9c973f7f8d88376c35b7368965180e4b31  upgrade-input.yaml' | ../bin/busybox sha256sum -c - >/dev/null 2>&1); then
             ui_print "- 检测到未修改的 Surfing 默认配置，保留原件并切换到 Concord 模板"
             stock=1
         else

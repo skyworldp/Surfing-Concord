@@ -44,25 +44,13 @@ if [ -f "$HOSTS_FILE" ] && [ ! -f "$box_path/no-hosts" ]; then
 fi
 
 sleep 1
-safe_inotifyd() {
-    local script="$1"
-    local target="$2"
-    pkill -f "inotifyd $script $target" > /dev/null 2>&1
-    sleep 0.5
-    nohup inotifyd "$script" "$target" > /dev/null 2>&1 &
-}
-
-safe_inotifyd "${SCRIPTS_DIR}/box.inotify" "$SURFING_DIR"
-safe_inotifyd "${SCRIPTS_DIR}/box.inotify" "$HOSTS_PATH"
-
-(
-NET_DIR="/data/misc/net"
-CTR_FILE="/data/misc/net/rt_tables"
-
-while [ ! -f "$CTR_FILE" ]; do
-  sleep 3
-done
-
-safe_inotifyd "${SCRIPTS_DIR}/net.inotify" "$NET_DIR"
-safe_inotifyd "${SCRIPTS_DIR}/ctr.inotify" "$CTR_FILE"
-) &
+"$SCRIPTS_DIR/watchers" start >/dev/null
+if [ ! -f /data/misc/net/rt_tables ]; then
+    (
+        while [ ! -f /data/misc/net/rt_tables ]; do
+            [ -d "$SURFING_DIR" ] && [ ! -e "$SURFING_DIR/remove" ] || exit 0
+            sleep 3
+        done
+        "$SCRIPTS_DIR/watchers" start >/dev/null
+    ) &
+fi

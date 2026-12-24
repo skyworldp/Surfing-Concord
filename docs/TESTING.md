@@ -48,6 +48,7 @@ adb shell "su -c 'cd /data/adb/box_bll && ls -l bin/concord bin/libconcord_tsnet
 adb shell "su -c 'cd /data/adb/box_bll/bin && ./busybox sha256sum -c payload.sha256 && ./scctl verify'"
 adb shell "su -c 'cd /data/adb/box_bll/clash && ../bin/concord -t -c /data/adb/box_bll/clash/config.yaml'"
 adb shell "su -c 'cd /data/adb/box_bll/scripts && ./webui_api.sh validate && ./webui_api.sh status && ./box.iptables check-fast'"
+adb shell "su -c '/data/adb/box_bll/scripts/watchers status'"
 adb shell "su -c 'cd /data/adb/box_bll && cat run/concord.pid && /system/bin/ss -lnut'"
 ```
 
@@ -63,6 +64,8 @@ adb forward --remove tcp:19090
 ```
 
 Linux 请将 `curl.exe` 写成 `curl`。通过“节点与规则”打开本地 Zashboard，验证节点列表。打开原版 SurfingTile，核对回环地址、端口、密码与“总模式”。从系统快捷设置添加磁贴，实际点按停止、开启，并在两个可用节点间切换。停止时检查 `disable`、进程和残留规则。开始时确认只有一个 PID，面板选择同步更新。重启使用 `box.service`，不要调用不存在的 REST 重启或升级接口。
+
+正常开机后，`watchers status` 应显示模块目录、hosts 目录、网络目录与 `rt_tables` 对应的监听器。如果系统没有创建 `rt_tables`，脚本会等待它出现。需要手动恢复时可以运行 `adb shell "su -c '/data/adb/box_bll/scripts/watchers restart'"`，无需重启内核。手动暂停时，网络变化和 `box.iptables repair` 均应保持暂停。
 
 ## 3. 透明转发、分应用与切网
 
@@ -91,6 +94,14 @@ adb shell "su -c 'cd /data/adb/box_bll/scripts && ./webui_api.sh restart && ./bo
 | 热点、USB | 保持 `enable_ap_proxy="true"`，分别连接一个物理客户端。确认真实下行接口命中 `ap_list`，双向测试 TCP、UDP、DNS，再关闭共享代理复测直连。检查 IPv4 和运营商可用的 IPv6，注意系统硬件共享加速可能绕过计数器 |
 | IPv6 防泄漏 | 从双栈网络访问自有 IPv6 目标核对出口。设置 `ipv6="disable"` 后确认无意外直连，还原时确认 IPv6 恢复。需要 IMS 的接口先配置 `ipv6_disable_exclude` |
 | 门控 | 概览暂停后，原 PID 不变，透明代理停用。恢复后再次运行 `check-fast`。WLAN 旁路与手动暂停应各自独立 |
+
+在仅有 IPv4 的上行网络中，开启 IPv6 代理和 Tailscale 后检查备用路由。对应地址应替换为自己的对端。旧内核可能把指向 `lo` 的普通 IPv6 路由标为 `unreachable`，此时请核实是否正在运行新版脚本。若表 2028 已由别的服务占用，模块不会覆盖它。
+
+```sh
+adb shell "su -c '/system/bin/ip -6 route show table 2028; /system/bin/ip -6 route get fd7a:115c:a1e0::1 uid 2000'"
+```
+
+应能看到 `local fd7a:115c:a1e0::/48 dev lo`。TUN 与混合模式的备用源地址是 TUN 的虚拟 IPv6 地址，TPROXY 使用 `::1`。同时从普通应用发出请求，检查计数和实际双向回包。
 
 ## 4. Tailnet、入站与升级
 

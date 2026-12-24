@@ -1738,13 +1738,13 @@ finish_enable() {
   local method="$1"
   write_method "$method"
   if sc_reply_enable "$method" && check_rules "$method" && sc_ula_enable; then
-    iptables_phase ready
     if gate_check arm >/dev/null 2>&1; then
       printf '%s\n' "arm" > "$iptables_gate_file" 2>/dev/null
     else
       rm -f "$iptables_gate_file" 2>/dev/null
     fi
     echo 0 > "${state_dir}/iptables.repair_cnt"
+    iptables_phase ready
     audit "ready method=${method} pid=$$"
     return 0
   fi
@@ -1768,20 +1768,86 @@ finish_disable() {
   return 1
 }
 
+iptables_build_active() {
+  local lockdir="${state_dir}/iptables.lock.d" owner
+  [ -d "$lockdir" ] || return 1
+  owner=$(cat "${lockdir}/pid" 2>/dev/null)
+  [ -n "$owner" ] || return 1
+  [ -d "/proc/${owner}" ] || return 1
+  tr '\0' ' ' < "/proc/${owner}/cmdline" 2>/dev/null | grep -q "box.iptables"
+}
+
 can_repair() {
   [ -f "$state_dir/user_disarmed" ] && return 1
   [ -f "${state_dir}/iptables_disabled" ] && return 1
   [ -f "${module_dir}/disable" ] && return 1
   [ -f "${box_path}/manual" ] && return 1
-  [ -z "$(pidof "${bin_name}")" ] && return 1
+  [ -f "$module_dir/remove" ] && return 1
+  [ "$(cat "$iptables_gate_file" 2>/dev/null)" = disarm ] && return 1
+  probe_user_group >/dev/null || return 1
   case "$(phase_value)" in
-    building|stopping|stopped) return 1 ;;
+    stopped) return 1 ;;
   esac
+  return 0
+}
+
+# Take the same lock as enable/disable, then check the user's intent again.
+# Recovery cannot race a successful disarm or restart an already stopped core.
+repair_needed() {
+  local repair_phase stale=0 now last count
+  can_repair || { audit "repair-skip pid=$$"; return 1; }
+  repair_phase=$(phase_value)
+  case "$repair_phase" in building|stopping) stale=1 ;; esac
+  if check_rules "$(effective_method)" >/dev/null 2>&1 &&
+     { ! gate_lists_ready || gate_check arm >/dev/null 2>&1; } &&
+     sc_ula_check && { [ "$stale" = 0 ] || sc_ula_enable; }; then
+    if gate_lists_ready; then
+      echo arm > "$iptables_gate_file"
+    else
+      rm -f "$iptables_gate_file"
+    fi
+    echo 0 > "$state_dir/iptables.repair_cnt"
+    iptables_phase ready
+    audit "repair-already-ready pid=$$"
+    return 1
+  fi
+  now=$(date +%s)
+  count=0
+  if [ "$stale" = 0 ]; then
+    last=$(cat "$state_dir/iptables.repair_ts" 2>/dev/null)
+    if [ $((now - ${last:-0})) -lt 60 ]; then
+      audit "repair-cooldown pid=$$"
+      return 1
+    fi
+    count=$(cat "$state_dir/iptables.repair_cnt" 2>/dev/null)
+    count=${count:-0}
+  fi
+  if [ "$count" -ge "$repair_limit" ]; then
+    log Error "规则连续自愈失败次数已达上限，停止自动修复."
+    audit "repair-limit pid=$$ count=$count"
+    return 2
+  fi
+  echo "$now" > "$state_dir/iptables.repair_ts"
+  echo $((count + 1)) > "$state_dir/iptables.repair_cnt"
+  audit "repair-start pid=$$ count=$((count + 1)) stale=$stale"
   return 0
 }
 
 if [ "${BOX_IPTABLES_LIB_ONLY:-0}" != "1" ]; then
 case "$1" in
+  repair)
+    if iptables_build_active || ! iptables_lock 2; then
+      audit "repair-busy pid=$$"
+      exit 0
+    fi
+    repair_needed
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      iptables_unlock
+      [ "$rc" -eq 1 ]; exit $?
+    fi
+    set -- enable
+    ;;
   enable)
     iptables_lock 5 || { log Warn "iptables: 已有规则实例在构建，本次跳过 (PID: $$)."; audit "enable-skip-busy pid=$$"; exit 75; }
     ;;
@@ -2015,6 +2081,7 @@ case "$1" in
     ;;
 
   check)
+    sc_ula_check || exit 1
     check_rules "$(effective_method)"
     exit $?
     ;;
@@ -2028,6 +2095,7 @@ case "$1" in
       # netd can reset hooks or policy routes without deleting the gate chains.
       [ "$expected" = disarm ] && exit 0
     fi
+    sc_ula_check || exit 1
     check_rules "$(effective_method)"
     exit $?
     ;;
@@ -2035,59 +2103,6 @@ case "$1" in
   check-clean)
     check_clean
     exit $?
-    ;;
-
-  repair)
-    if ! can_repair; then
-      audit "repair-skip pid=$$"
-      exit 0
-    fi
-
-    repair_lockdir="${state_dir}/repair.lock.d"
-    if ! mkdir "${repair_lockdir}" 2>/dev/null; then
-      owner=$(cat "${repair_lockdir}/pid" 2>/dev/null)
-      if [ -z "$owner" ] || [ ! -d "/proc/$owner" ] || \
-         ! tr '\0' ' ' < "/proc/$owner/cmdline" 2>/dev/null | grep -q "box.iptables"; then
-        rm -rf "${repair_lockdir}" 2>/dev/null
-        mkdir "${repair_lockdir}" 2>/dev/null || {
-          audit "repair-busy pid=$$"
-          exit 0
-        }
-      else
-        audit "repair-busy pid=$$"
-        exit 0
-      fi
-    fi
-    echo $$ > "${repair_lockdir}/pid" 2>/dev/null
-
-    if check_rules "$(effective_method)" >/dev/null 2>&1; then
-      iptables_phase ready
-      echo 0 > "${state_dir}/iptables.repair_cnt"
-      rm -rf "${repair_lockdir}" 2>/dev/null
-      audit "repair-already-ready pid=$$"
-      exit 0
-    fi
-    now=$(date +%s)
-    last=$(cat "${state_dir}/iptables.repair_ts" 2>/dev/null)
-    last=${last:-0}
-    if [ $((now - last)) -lt 60 ]; then
-      rm -rf "${repair_lockdir}" 2>/dev/null
-      audit "repair-cooldown pid=$$"
-      exit 0
-    fi
-    repair_count=$(cat "${state_dir}/iptables.repair_cnt" 2>/dev/null)
-    repair_count=${repair_count:-0}
-    if [ "$repair_count" -ge "$repair_limit" ]; then
-      log Error "规则连续自愈失败次数已达上限，停止自动修复."
-      rm -rf "${repair_lockdir}" 2>/dev/null
-      audit "repair-limit pid=$$ count=${repair_count}"
-      exit 1
-    fi
-    echo "$now" > "${state_dir}/iptables.repair_ts"
-    echo $((repair_count + 1)) > "${state_dir}/iptables.repair_cnt"
-    rm -rf "${repair_lockdir}" 2>/dev/null
-    audit "repair-start pid=$$ count=$((repair_count + 1))"
-    exec "${scripts}" enable
     ;;
 
   enable_ipv6)
