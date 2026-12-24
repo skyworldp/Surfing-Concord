@@ -84,6 +84,35 @@ probe_user_group() {
   return 1
 }
 
+# Android's resolver uses a connected UDP socket with the uplink source IP.
+# OUTPUT REDIRECT targets 127.0.0.1, but a wildcard DNS socket can reply from
+# the uplink IP. Conntrack then cannot undo REDIRECT and the client times out.
+# Keep both ends on loopback only for local UDP/53 redirected to our listener.
+# The port-independent hook is removable even after a configuration change.
+dns_reply_hook() {
+  "$SYS_IPTABLES" -w 10 -t nat "$@" -o lo -d 127.0.0.1 -p udp -j CLASH_DNS_REPLY
+}
+dns_reply_rule() {
+  "$SYS_IPTABLES" -w 10 -t nat "$1" CLASH_DNS_REPLY -p udp --dport "$clash_dns_port" \
+    -m conntrack --ctdir ORIGINAL --ctorigdstport 53 -j SNAT --to-source 127.0.0.1
+}
+dns_reply_check() {
+  dns_reply_hook -C POSTROUTING >/dev/null 2>&1 && dns_reply_rule -C >/dev/null 2>&1
+}
+dns_reply_enable() {
+  [ "$dns_forward" = true ] && [ "$1" != TUN ] || return 0
+  dns_reply_check && return 0
+  "$SYS_IPTABLES" -w 10 -t nat -N CLASH_DNS_REPLY && dns_reply_rule -A &&
+    dns_reply_hook -I POSTROUTING 1 && return 0
+  log Error "无法设置本机 UDP DNS 回程，撤销接管"
+  return 1
+}
+dns_reply_disable() {
+  while dns_reply_hook -D POSTROUTING 2>/dev/null; do :; done
+  check_chain "$SYS_IPTABLES" nat CLASH_DNS_REPLY || return 0
+  "$SYS_IPTABLES" -w 10 -t nat -F CLASH_DNS_REPLY && "$SYS_IPTABLES" -w 10 -t nat -X CLASH_DNS_REPLY
+}
+
 start_redirect() {
   log Info "正在注入: REDIRECT IPv4 防火墙规则."
   ${iptables} -t nat -N BOX_EXTERNAL
@@ -1083,7 +1112,7 @@ surfing_rules_present() {
   done
   [ -s "$state_dir/tun.name" ] && return 0
   [ -e "$state_dir/ula.routes" ] && return 0
-  printf '%s' "$dump" | grep -qE 'SC_(TUN|RED)_|BOX_(EXTERNAL|LOCAL|INPUT_FILTER|BYPASS)|CLASH_DNS_(EXTERNAL|LOCAL)|DIVERT|LOCAL_IP_V[46]'
+  printf '%s' "$dump" | grep -qE 'SC_(TUN|RED)_|BOX_(EXTERNAL|LOCAL|INPUT_FILTER|BYPASS)|CLASH_DNS_(EXTERNAL|LOCAL|REPLY)|DIVERT|LOCAL_IP_V[46]'
 }
 
 destroy_all_rules() {
@@ -1104,6 +1133,7 @@ destroy_all_rules() {
     iptables="${SYS_IPTABLES} -w 100" && stop_tproxy
     iptables="${SYS_IP6TABLES} -w 100" && stop_tproxy
     iptables="${SYS_IPTABLES} -w 100" && stop_redirect
+    dns_reply_disable
 
     sc_ula_disable
     tun_forward_disable
@@ -1428,6 +1458,7 @@ check_rules() {
       fi
 
       if [ "$dns_forward" = true ]; then
+        dns_reply_check || missing="${missing} dns-v4-reply"
         if [ "$method" = "TPROXY" ]; then
           check_hook "${SYS_IPTABLES}" nat OUTPUT CLASH_DNS_LOCAL || missing="${missing} nat/OUTPUT/CLASH_DNS_LOCAL"
           check_hook "${SYS_IPTABLES}" nat PREROUTING CLASH_DNS_EXTERNAL || missing="${missing} nat/PREROUTING/CLASH_DNS_EXTERNAL"
@@ -1459,6 +1490,7 @@ check_rules() {
 
 check_clean() {
   local bad="" command fam
+  check_chain "$SYS_IPTABLES" nat CLASH_DNS_REPLY && bad="${bad} dns-v4-reply"
   [ -e "$state_dir/ula.routes" ] && bad=" ula-policy-2028"
   [ -s "$ipv6_disabled_ifaces" ] && bad="$bad ipv6-interface-state"
   for fam in 4 6; do
@@ -1866,6 +1898,12 @@ case "$1" in
         exit "$rc"
     fi
 
+    if ! dns_reply_enable "$proxy_method"; then
+        iptables_phase failed
+        cleanup_failed_enable
+        iptables_unlock
+        exit 1
+    fi
     for ip in $(sc_ips 4); do
       intranet[${#intranet[@]}]="$ip"
     done
@@ -1971,7 +2009,7 @@ case "$1" in
   arm)
     if [ -e "$module_dir/disable" ] || ! probe_user_group; then iptables_unlock; exit 1; fi
     method=$(effective_method)
-    if sc_reply_enable "$method" && gate_set arm && sc_ula_enable && check_rules "$method"; then
+    if dns_reply_enable "$method" && sc_reply_enable "$method" && gate_set arm && sc_ula_enable && check_rules "$method"; then
       iptables_unlock
       exit 0
     fi
@@ -1984,7 +2022,7 @@ case "$1" in
     # A filter-only or IPv6-disabled mode also owns filter hooks and possibly
     # interface settings. A gate-only pause cannot restore these resources.
     if [ "$ipv6" = enable ] && [ "$(cat "$state_dir/redirect6" 2>/dev/null)" != filter ] &&
-       gate_set disarm && sc_ula_disable && sc_reply_disable; then
+       gate_set disarm && dns_reply_disable && sc_ula_disable && sc_reply_disable; then
       iptables_unlock
       exit 0
     fi

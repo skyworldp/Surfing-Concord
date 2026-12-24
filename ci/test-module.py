@@ -80,9 +80,43 @@ with tempfile.TemporaryDirectory() as temp:
     assert got.splitlines() == ["app.test 10101", "app.last 20102"], got
 print("PASS PM descriptor isolation, exact package match and unique UID rules")
 
+iptables = (scripts/"box.iptables").read_text()
+# Test the DNS rule builders without privileges. A DNS redirect is useful only
+# if the reply matches the tuple expected by Android's connected UDP socket.
+reply = iptables[iptables.index("dns_reply_hook() {"):iptables.index("start_redirect() {")]
+fixture = '''
+SYS_IPTABLES=mock
+mock() {
+    case "$5" in -C|-D) return 1 ;; esac
+    echo "$*"
+    [ "$5" != -A ] || [ "$broken" != yes ]
+}
+log() { :; }
+check_chain() { return 0; }
+clash_dns_port=11053
+dns_forward=false
+dns_reply_enable REDIRECT || exit 1
+dns_forward=true
+dns_reply_enable TUN || exit 2
+dns_reply_enable TPROXY || exit 3
+clash_dns_port=11153
+dns_reply_disable || exit 4
+broken=yes
+if dns_reply_enable MIXED; then exit 5; fi
+'''
+got = subprocess.check_output(["mksh", "-c", reply + fixture], text=True, timeout=5).splitlines()
+assert got == ["-w 10 -t nat " + line for line in [
+    "-N CLASH_DNS_REPLY",
+    "-A CLASH_DNS_REPLY -p udp --dport 11053 -m conntrack --ctdir ORIGINAL --ctorigdstport 53 -j SNAT --to-source 127.0.0.1",
+    "-I POSTROUTING 1 -o lo -d 127.0.0.1 -p udp -j CLASH_DNS_REPLY",
+    "-F CLASH_DNS_REPLY", "-X CLASH_DNS_REPLY",
+    "-N CLASH_DNS_REPLY",
+    "-A CLASH_DNS_REPLY -p udp --dport 11153 -m conntrack --ctdir ORIGINAL --ctorigdstport 53 -j SNAT --to-source 127.0.0.1",
+]], got
+print("PASS DNS reply scope, port changes, TUN exemption and SNAT failure handling")
+
 # Exercise the actual mksh state journal against private fixture files only.
 # The real IPv6 hooks and packets are covered separately on Android.
-iptables = (scripts/"box.iptables").read_text()
 journal = iptables[iptables.index("disable_ipv6() {"):iptables.index("wait_tun_device() {")]
 assert "/conf/all/" not in journal and "/conf/default/" not in journal
 journal = journal.replace("/proc/sys/net/ipv6/conf/", '"$root"/conf/').replace("/sys/class/net/", '"$root"/if/')

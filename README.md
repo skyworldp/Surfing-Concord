@@ -25,6 +25,8 @@
 
 原版 SurfingTile 7.3.0 随包提供，已安装时不覆盖。原 APK 的启停仍由模块的 `disable` 事件控制，节点切换通过 Clash REST API 完成。模板控制端为 `127.0.0.1:9090`，初始 `secret` 为空。本机其他普通应用也可能访问回环端口，建议设置强密码，同步更新磁贴与面板。默认 `lan-allowed-ips` 将显式 HTTP/SOCKS 入口限定在回环地址，热点通过透明转发工作。旧的自定义配置请自行检查访问范围。
 
+首次使用磁贴启停时，请在 Root 管理器中核对并授权原版 SurfingTile（`com.github.surfing`）。管理器可能对未授权的应用隐藏 `su`。若只使用模块 WebUI，可以不授予磁贴 Root 权限。
+
 ## 流量接管
 
 通过 `scripts/box.config` 设置 `proxy_method` 并重启服务。系统需要对应的 netfilter 模块、策略路由、Root 权限与 SELinux 许可。核心通过 Root 套接字或内核 TUN 接管流量，无需申请 Android VpnService。
@@ -41,6 +43,7 @@
 - 脚本管理 `tproxy-port` 1536、`redir-port` 7891、DNS 1053 及 TUN 设备。勿让 `routing-mark` 复用 `0x01000000` 位。Android netd 保持原有策略表。模块使用表 2024、2025、2028，以及优先级 2021 至 2027、31999 的条件规则。检测到表或优先级冲突应先停用冲突模块。
 - 内网豁免保留 `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 和模板 fake-IP 网段给核心。动态地址只添加主机路由例外。IPv4-only 网络下，仅为本机启用的虚拟 IPv6 前缀补充备用查找，不安装全局 IPv6 默认路由。
 - 如果设备缺少 IPv4 TPROXY，Surfing 会尝试切到 REDIRECT。请看实际 `status.method` 与链计数确认模式，需要一般 UDP 时可选 TUN。
+- TPROXY、REDIRECT 和 MIXED 的 IPv4 DNS 转发需要 conntrack 与 SNAT。模块只对本机从 UDP 53 重定向至回环 DNS 端口的请求修正回程，避免系统解析器因回复来源不符而超时。缺少所需能力时撤销接管。纯 TUN 使用设备内的 DNS 劫持。
 - `ipv6="disable"` 时，过滤普通应用、ADB shell 和共享客户端的 IPv6 外发。保留回环和 Android 系统服务例外。对有全局 IPv6 地址的 `rmnet` 和 `ap_list` 接口，按名称与接口索引记录并恢复原设置，跳过 `ipv6_disable_exclude` 中的接口。纯 IPv6 网络请先保留 IPv6，避免影响 IMS 和上网。暂停时需撤销整套规则以恢复接口，核心继续运行。
 
 ## Tailscale

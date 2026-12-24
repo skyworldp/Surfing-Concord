@@ -67,6 +67,21 @@ Linux 请将 `curl.exe` 写成 `curl`。通过“节点与规则”打开本地 
 
 正常开机后，`watchers status` 应显示模块目录、hosts 目录、网络目录与 `rt_tables` 对应的监听器。如果系统没有创建 `rt_tables`，脚本会等待它出现。需要手动恢复时可以运行 `adb shell "su -c '/data/adb/box_bll/scripts/watchers restart'"`，无需重启内核。手动暂停时，网络变化和 `box.iptables repair` 均应保持暂停。
 
+首次使用 SurfingTile 的启停功能，请在 Root 管理器中核对原版应用后授权 `com.github.surfing`。重装 APK 后授权可能已经失效。若日志提示找不到 `su`，先检查授权状态，随后重新打开应用。
+
+### 验证系统 DNS 与网页访问
+
+请用非 Root 的 Android 进程解析域名，并在普通浏览器中打开 `https://example.com/`。确认页面实际可读。纯 IP 测试、控制器的 `/dns/query` 或直接查询本机 1053 端口都无法覆盖系统解析器的完整路径。
+
+```sh
+adb shell ping -c 1 -W 2 example.com
+adb shell "su -c '/system/bin/iptables -t nat -nvL CLASH_DNS_LOCAL'"
+adb shell "su -c '/system/bin/iptables -t nat -nvL CLASH_DNS_REPLY'"
+adb shell "su -c '/system/bin/dumpsys dnsresolver | head -25'"
+```
+
+关注第一条命令能否显示解析出的 IP。ICMP 回包受远端和 fake-IP 设置影响。配置系统严格私人 DNS 或浏览器安全 DNS 时，查询可能不经过 UDP 53。使用普通 IPv4 UDP DNS 测试时，TPROXY、REDIRECT 与 MIXED 应在 `CLASH_DNS_REPLY` 中出现原始目标端口 53 的 SNAT 命中。纯 TUN 不建这条链。暂停后检查该链已撤销，恢复后换一个未缓存域名复测。停服和卸载后检查 `iptables-save` 无 `CLASH_DNS_` 残留。
+
 ## 3. 透明转发、分应用与切网
 
 先确保设备没有手动 HTTP/SOCKS 代理，关闭会干扰测试的其他 VPN。准备一个你控制的远端 TCP 和 UDP 回显服务，记录测试前后的计数。向服务发送随机文本，核对响应内容与远端看到的来源，单纯网络连通不能证明经过代理。
