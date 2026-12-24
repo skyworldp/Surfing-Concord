@@ -93,8 +93,15 @@ adb shell "su -c 'cd /data/adb/box_bll/scripts && ./webui_api.sh restart && ./bo
 | 单独禁网 | `block.list` 是独立的联网阻止名单。用 `scripts/box.block list` 检查已经解析的 UID。名单里只有未安装的包时不应生成空的 `SURF_BLOCK` 链。检查 `dmesg`，系统包管理器不应收到读取这份文件的 SELinux 拒绝 |
 | Wi-Fi | 启用 `enable_network_service_control` 和 `bypass_via_iptables`，依次单独开启 `enable_ssid_filter`、`enable_mac_filter`。在命中与未命中的接入点间切换，查看 `./box.iptables bypass-present`、实际出口和 PID。两项同时打开时 SSID 优先 |
 | 热点、USB | 保持 `enable_ap_proxy="true"`，分别连接一个物理客户端。确认真实下行接口命中 `ap_list`，双向测试 TCP、UDP、DNS，再关闭共享代理复测直连。检查 IPv4 和运营商可用的 IPv6，注意系统硬件共享加速可能绕过计数器 |
-| IPv6 防泄漏 | 从双栈网络访问自有 IPv6 目标核对出口。设置 `ipv6="disable"` 后确认无意外直连，还原时确认 IPv6 恢复。需要 IMS 的接口先配置 `ipv6_disable_exclude` |
+| IPv6 防泄漏 | 在双栈网络用普通应用和非 Root ADB shell 分别访问自有 IPv6 目标。设置 `ipv6="disable"` 后两者的 IPv6 外发都应失败，IPv4 应保持可用。需要 IMS 的接口先配置 `ipv6_disable_exclude`。回环和系统服务保留例外，Root 命令不能代表普通应用 |
 | 门控 | 概览暂停后，原 PID 不变，透明代理停用。恢复后再次运行 `check-fast`。WLAN 旁路与手动暂停应各自独立 |
+
+切换 IPv6 前后用同一接口比对 `disable_ipv6` 和 `accept_ra`。将 `wlan0` 换成测试接口。停服后应恢复原值，接口已被系统重建时应保留新接口的设置。网络重新分配地址可能需要一些时间。避免在仅有 IPv6 的上行网络中关闭 IPv6。
+
+```sh
+adb shell "su -c 'cd /proc/sys/net/ipv6/conf && cat all/accept_ra default/accept_ra wlan0/disable_ipv6 wlan0/accept_ra'"
+adb shell "su -c '/system/bin/ip6tables -nvL IPV6_DISABLE; /system/bin/ip6tables -nvL IPV6_DISABLE_FWD'"
+```
 
 在仅有 IPv4 的上行网络中，开启 IPv6 代理和 Tailscale 后检查备用路由。对应地址应替换为自己的对端。旧内核可能把指向 `lo` 的普通 IPv6 路由标为 `unreachable`，此时请核实是否正在运行新版脚本。若表 2028 已由别的服务占用，模块不会覆盖它。
 

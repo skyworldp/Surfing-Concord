@@ -80,6 +80,48 @@ with tempfile.TemporaryDirectory() as temp:
     assert got.splitlines() == ["app.test 10101", "app.last 20102"], got
 print("PASS PM descriptor isolation, exact package match and unique UID rules")
 
+# Exercise the actual mksh state journal against private fixture files only.
+# The real IPv6 hooks and packets are covered separately on Android.
+iptables = (scripts/"box.iptables").read_text()
+journal = iptables[iptables.index("disable_ipv6() {"):iptables.index("wait_tun_device() {")]
+assert "/conf/all/" not in journal and "/conf/default/" not in journal
+journal = journal.replace("/proc/sys/net/ipv6/conf/", '"$root"/conf/').replace("/sys/class/net/", '"$root"/if/')
+assert "/proc/" not in journal and "/sys/" not in journal
+with tempfile.TemporaryDirectory() as temp:
+    base = Path(temp)
+    for idx, name in enumerate(["eth0", "eth1", "eth2", "all", "default", "lo", "rmnet_ims"], start=11):
+        conf = base/"conf"/name
+        conf.mkdir(parents=True)
+        (conf/"accept_ra").write_text("1\n" if name != "eth2" else "0\n")
+        (conf/"disable_ipv6").write_text("0\n" if name != "eth2" else "1\n")
+        (base/"if"/name).mkdir(parents=True)
+        (base/"if"/name/"ifindex").write_text(f"{idx}\n")
+    stub = '''root="$1"
+ipv6_disabled_flag="$root/disabled"
+ipv6_disabled_ifaces="$root/changes"
+ipv6_filter_enable() { return 0; }
+ipv6_filter_disable() { return 0; }
+ipv6_iface_excluded() { [ "$1" = rmnet_ims ]; }
+ipv6_iface_pattern() { echo '^(eth|rmnet)'; }
+mock_ip() { echo 'inet6 2001:db8::5/64 scope global'; }
+SYS_IP=mock_ip
+'''
+    fixture = '''disable_ipv6 && disable_ipv6 || exit 1
+[ "$(wc -l < "$ipv6_disabled_ifaces")" = 2 ] || exit 2
+[ "$(cat "$root/conf/eth0/disable_ipv6")" = 1 ] || exit 3
+[ "$(cat "$root/conf/rmnet_ims/disable_ipv6")" = 0 ] || exit 4
+echo 98 > "$root/if/eth1/ifindex"
+echo 2 > "$root/conf/eth1/accept_ra"
+echo 0 > "$root/conf/eth1/disable_ipv6"
+restore_ipv6_ra && restore_ipv6_ra || exit 5
+'''
+    subprocess.run(["mksh", "-c", stub+journal+fixture, "test", temp], check=True, timeout=8)
+    for conf in (base/"conf").iterdir():
+        assert (conf/"accept_ra").read_text().strip() == {"eth1":"2", "eth2":"0"}.get(conf.name, "1")
+        assert (conf/"disable_ipv6").read_text().strip() == ("1" if conf.name == "eth2" else "0")
+    assert not (base/"changes").exists()
+print("PASS IPv6 interface restoration, excluded IMS, replaced interface, repeated disable/restore")
+
 class UI(HTMLParser):
     ids = set()
     def handle_starttag(self,tag,attributes):

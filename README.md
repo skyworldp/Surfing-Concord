@@ -40,7 +40,8 @@
 - 热点与 USB 共享由 `enable_ap_proxy` 和 `ap_list` 控制。开启 Wi-Fi 自动策略需将 `enable_network_service_control` 设为 `"true"`，选择 SSID 或 BSSID 过滤及黑白名单。推荐 `bypass_via_iptables="true"`，切网时保留核心与登录态。
 - 脚本管理 `tproxy-port` 1536、`redir-port` 7891、DNS 1053 及 TUN 设备。勿让 `routing-mark` 复用 `0x01000000` 位。Android netd 保持原有策略表。模块使用表 2024、2025、2028，以及优先级 2021 至 2027、31999 的条件规则。检测到表或优先级冲突应先停用冲突模块。
 - 内网豁免保留 `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 和模板 fake-IP 网段给核心。动态地址只添加主机路由例外。IPv4-only 网络下，仅为本机启用的虚拟 IPv6 前缀补充备用查找，不安装全局 IPv6 默认路由。
-- 如果设备缺少 IPv4 TPROXY，Surfing 会尝试切到 REDIRECT。请看实际 `status.method` 与链计数确认模式，需要一般 UDP 时可选 TUN。禁用 IPv6 时沿用 Surfing 的防泄漏与恢复机制。
+- 如果设备缺少 IPv4 TPROXY，Surfing 会尝试切到 REDIRECT。请看实际 `status.method` 与链计数确认模式，需要一般 UDP 时可选 TUN。
+- `ipv6="disable"` 时，过滤普通应用、ADB shell 和共享客户端的 IPv6 外发。保留回环和 Android 系统服务例外。对有全局 IPv6 地址的 `rmnet` 和 `ap_list` 接口，按名称与接口索引记录并恢复原设置，跳过 `ipv6_disable_exclude` 中的接口。纯 IPv6 网络请先保留 IPv6，避免影响 IMS 和上网。暂停时需撤销整套规则以恢复接口，核心继续运行。
 
 ## Tailscale
 
