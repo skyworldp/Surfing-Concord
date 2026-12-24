@@ -90,6 +90,7 @@ adb shell "su -c 'cd /data/adb/box_bll/scripts && ./webui_api.sh restart && ./bo
 | `TUN` | `ip link show Meta` 为 UP，2025 表指向 Meta，mangle 的 `SC_TUN_OUT`、`SC_TUN_PRE` 随应用或共享请求计数 |
 | `MIXED` | IPv4 TCP 命中 nat，UDP 命中 TUN。IPv6 TCP 和 UDP 均命中 TUN |
 | 分应用 | 在 `user_packages_list` 写入测试应用的 Android 用户号和包名。黑名单中该 UID 直连，切换白名单后该 UID 代理，另一个测试应用结果相反。使用非 Root 进程生成流量 |
+| 单独禁网 | `block.list` 是独立的联网阻止名单。用 `scripts/box.block list` 检查已经解析的 UID。名单里只有未安装的包时不应生成空的 `SURF_BLOCK` 链。检查 `dmesg`，系统包管理器不应收到读取这份文件的 SELinux 拒绝 |
 | Wi-Fi | 启用 `enable_network_service_control` 和 `bypass_via_iptables`，依次单独开启 `enable_ssid_filter`、`enable_mac_filter`。在命中与未命中的接入点间切换，查看 `./box.iptables bypass-present`、实际出口和 PID。两项同时打开时 SSID 优先 |
 | 热点、USB | 保持 `enable_ap_proxy="true"`，分别连接一个物理客户端。确认真实下行接口命中 `ap_list`，双向测试 TCP、UDP、DNS，再关闭共享代理复测直连。检查 IPv4 和运营商可用的 IPv6，注意系统硬件共享加速可能绕过计数器 |
 | IPv6 防泄漏 | 从双栈网络访问自有 IPv6 目标核对出口。设置 `ipv6="disable"` 后确认无意外直连，还原时确认 IPv6 恢复。需要 IMS 的接口先配置 `ipv6_disable_exclude` |

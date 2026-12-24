@@ -2,6 +2,7 @@
 import ipaddress
 import re
 import subprocess
+import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -60,6 +61,24 @@ for mask, lines, expected in [
                                   text=True, input=data, timeout=5).strip()
     assert got == expected, (mask, got, expected)
 print("PASS Wi-Fi BSSID, masked, ambiguous and frequency-matched candidates")
+
+# PM must not inherit the protected list as its input, even from an inotifyd
+# handler. Android's cmd passes that descriptor to system_server via Binder.
+block = (scripts/"box.block").read_text()
+resolver = block[block.index("all_targets() {"):block.index("cleanup_rules() {")]
+with tempfile.TemporaryDirectory() as temp:
+    listing = Path(temp)/"block.list"
+    listing.write_bytes(b"# ignored\r\n\napp.missing\r\napp.test\r\napp.sameuid\napp.test\napp.last")
+    mock = '''pm() {
+        if read -r anything; then return 1; fi
+        printf '%s\n' 'package:app.test uid:10101' 'package:app.test2 uid:10202' \
+            'package:app.sameuid uid:10101' 'package:app.last uid:20102'
+    }
+    '''
+    got = subprocess.check_output(["mksh", "-c", mock + resolver + '\nBLOCK_LIST="$1"; all_targets',
+                                   "test", str(listing)], text=True, input="private input\n", timeout=5)
+    assert got.splitlines() == ["app.test 10101", "app.last 20102"], got
+print("PASS PM descriptor isolation, exact package match and unique UID rules")
 
 class UI(HTMLParser):
     ids = set()

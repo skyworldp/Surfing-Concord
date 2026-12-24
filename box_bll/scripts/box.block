@@ -15,25 +15,23 @@ log() {
     echo "[box.block] $*"
 }
 
-pkg_uids() {
-    pm list packages -U 2>/dev/null | awk -v p="package:$1 " 'index($0, p) == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^uid:/) print substr($i, 5) }'
-}
-
 all_targets() {
-    [ -f "${BLOCK_LIST}" ] || return 0
-    while IFS= read -r line; do
-        case "${line}" in
-            ''|'#'*) continue ;;
-        esac
-        uids=$(pkg_uids "${line}")
-        if [ -z "${uids}" ]; then
-            log "skip ${line}: package not installed"
-            continue
-        fi
-        for u in ${uids}; do
-            echo "${line} ${u}"
-        done
-    done < "${BLOCK_LIST}"
+    [ -s "$BLOCK_LIST" ] || return 0
+    # Android cmd passes stdin to system_server. Only the root-side awk
+    # process may open block.list. Resolve all entries in one PM request.
+    pm list packages -U </dev/null 2>/dev/null | awk '
+        FILENAME != "-" {
+            sub(/\r$/, "")
+            if ($1 != "" && $1 !~ /^#/) wanted["package:" $1] = $1
+            next
+        }
+        $1 in wanted {
+            for (i = 2; i <= NF; i++) if ($i ~ /^uid:[0-9]+$/) {
+                uid = substr($i, 5)
+                if (!seen[uid]++) print wanted[$1], uid
+            }
+        }
+    ' "$BLOCK_LIST" -
 }
 
 cleanup_rules() {
@@ -45,8 +43,8 @@ cleanup_rules() {
 }
 
 apply_rules() {
-    cleanup_rules
     targets=$(all_targets)
+    cleanup_rules
     [ -z "${targets}" ] && return 0
     for cmd in "${SYS_IPTABLES} -w 100" "${SYS_IP6TABLES} -w 100"; do
         case "${cmd}" in
@@ -65,7 +63,7 @@ apply_rules() {
 case "$1" in
     enable|reload)
         apply_rules
-        if [ -n "$(all_targets)" ]; then
+        if [ -n "$targets" ]; then
             log "enabled"
         else
             log "no target in block.list, idle"
@@ -83,7 +81,10 @@ case "$1" in
         ;;
     del)
         [ -n "$2" ] || { log "usage: box.block del <package>"; exit 1; }
-        grep -vxF "$2" "${BLOCK_LIST}" > "${BLOCK_LIST}.tmp" 2>/dev/null && mv -f "${BLOCK_LIST}.tmp" "${BLOCK_LIST}"
+        if [ -f "$BLOCK_LIST" ]; then
+            awk -v pkg="$2" '$1 != pkg' "$BLOCK_LIST" > "$BLOCK_LIST.tmp" &&
+                mv -f "$BLOCK_LIST.tmp" "$BLOCK_LIST" || exit 1
+        fi
         apply_rules
         log "removed $2"
         ;;
