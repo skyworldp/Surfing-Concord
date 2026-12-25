@@ -16,7 +16,8 @@ out = OUT/f"Surfing-Concord-{label}.zip"
 zash = Path(os.environ.get("ZASH_ZIP", ROOT/"build/zash-dist.zip"))
 zash_sha = "1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7"
 apk_sha = "d55ae1aa29cd8cc86154b8de69fc65e1ec6cccccc9e131802b3c5b315822756b"
-bb_sha = "77572806ccb8c29b84b7ce6b7c742cc727c49c4163d402d91038c06341f216b7"
+# Unmodified Magisk v31.1 lib/arm64-v8a/libbusybox.so. See BusyBox-NOTICE.md.
+bb_sha = "4d60ab3f5a59ebb2ca863f2f514e6924401b581e9b64f602665c008177626651"
 apk = ROOT/"app/version/com.github.surfing/SurfingTile_7.3.0_release.apk"
 files = {}
 def add(name, data, mode=0o644):
@@ -72,6 +73,8 @@ for name in payload:
 if label=="arm64":
     data=(ROOT/"box_bll/bin/busybox").read_bytes()
     if digest(data)!=bb_sha:sys.exit("Invalid bundled BusyBox digest")
+    for notice in ("BusyBox-NOTICE.md", "BusyBox-LICENSE.txt"):
+        add(notice, (ROOT/"docs"/notice).read_bytes())
     add("box_bll/bin/busybox",data,0o755)
     payload.append("busybox")
 libhash=digest(files["box_bll/bin/libconcord_tsnet.so"][0])

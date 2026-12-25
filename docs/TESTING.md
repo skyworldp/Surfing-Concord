@@ -26,12 +26,15 @@ adb shell "su -c '/data/adb/box_bll/scripts/webui_api.sh toggle_gate arm'"
 adb devices
 adb shell getprop ro.build.version.sdk
 adb shell getprop ro.product.cpu.abi
+adb shell getconf PAGE_SIZE
 adb shell su -c id
 adb shell "su -c 'getenforce; /system/bin/ip rule; /system/bin/ip -6 rule'"
 adb shell "su -c 'ls -l /dev/tun /dev/net/tun 2>/dev/null; /system/bin/iptables -V; /system/bin/ip6tables -V'"
 ```
 
 手机应为 API 29 或更高、`arm64-v8a`、`uid=0`。确认未同时运行其他占用 1536、7890、7891、9090、1053、`Meta`、标记位 `0x01000000` 或路由表 2024、2025、2028 的模块。TUN 只需要其中一条设备路径。记录原有的 `ip rule`，卸载时比对。
+
+页大小通常为 4096 或 16384 字节。部分旧系统没有 `getconf`，缺失时可查看 `adb shell cat /proc/self/smaps` 中的 `KernelPageSize`。安装后在两种页大小上都应能执行 `adb shell "su -c 'cd /data/adb/box_bll/bin && ./busybox sha256sum -c payload.sha256'"`。请保留整包配套的 BusyBox，旧版工具可能在 16 KiB 内核上启动失败。
 
 已有 Surfing 时先备份。下面示例把数据归档到手机受限目录，使用专用的新文件名并确认存储足够。停服后备份能避免复制正在写入的状态数据库。需要时另行保存到可信离线存储。
 

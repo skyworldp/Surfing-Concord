@@ -1,12 +1,30 @@
 """Offline invariants for the shipped root module. Run from any checkout path."""
 import ipaddress
 import re
+import struct
 import subprocess
 import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
+# The installer invokes this static executable before the core even runs.
+# Check both alignment and congruence of each PT_LOAD for native 16 KiB pages.
+busybox = (root/"box_bll/bin/busybox").read_bytes()
+assert busybox[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<HH",busybox,16) == (2,183)
+phoff, = struct.unpack_from("<Q",busybox,32)
+entsize, count = struct.unpack_from("<HH",busybox,54)
+assert entsize == 56 and phoff+count*entsize <= len(busybox)
+loads = 0
+for i in range(count):
+    kind, _, offset, va, _, filesz, memsz, align = struct.unpack_from("<II6Q",busybox,phoff+i*entsize)
+    assert kind != 3, "Unexpected PT_INTERP in the static BusyBox"
+    if kind == 1:
+        loads += 1
+        assert filesz <= memsz and offset+filesz <= len(busybox)
+        assert align >= 16384 and (va-offset) % 16384 == 0, "BusyBox is incompatible with 16 KiB pages"
+assert loads
+print("PASS static ARM64 BusyBox 16 KiB PT_LOAD alignment and offsets")
 scripts = root/"box_bll/scripts"
 config = (scripts/"box.config").read_text()
 profile = (root/"box_bll/clash/config.yaml").read_text()

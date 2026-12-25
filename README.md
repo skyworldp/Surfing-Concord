@@ -109,3 +109,5 @@ python3 ci/package.py
 ```
 
 GLIBC、musl、`libc++_shared.so` 依赖或不正确的架构、解释器和 ELF 对齐会导致构建失败。产物包含刷机包、配对的二进制、`SHA256SUMS`、编译和 ELF 检查日志。使用和再分发请阅读 [GPL-3.0](LICENSE) 及刷机包中的 `Concord-NOTICES.md`，保留上游署名和第三方许可。
+
+ARM64 安装器和服务使用 [BusyBox 1.36.1.1](docs/BusyBox-NOTICE.md)，取自 Magisk 官方构建依赖，适用于 4 KiB 和 16 KiB 页内核。此工具独立运行，遵循 [GPL-2.0-only](docs/BusyBox-LICENSE.txt)。CI 还会检查其每个 ELF 加载段的地址、偏移和对齐。x86_64 测试包使用 Root 管理器自带的 BusyBox。
