@@ -82,10 +82,10 @@ mesh:
 
 | 组件 | 来源 |
 | --- | --- |
-| Concord | [fcd534e1](https://github.com/concord-net/concord/commit/fcd534e14290150415c52bff02509ad330499105)，`concord-desktop` 的 `concord` 目标 |
+| Concord | [7305c410](https://github.com/concord-net/concord/commit/7305c410cbba7d09e75aef7f9e74c8cf85f375c3)，`concord-desktop` 的 `concord` 目标 |
 | Surfing | [9d6aa30d](https://github.com/GitMetaio/Surfing/commit/9d6aa30dcbff557ec01b43e0da1e371e09fe2cf2)，含 #337 的 Wi-Fi 重试和 #333 的 BSSID 识别、监听器与防火墙恢复 |
 | Tailscale | 上游锁定的 `github.com/sagernet/tailscale v1.106.3-sing-box-1.15-mod.1` |
-| 工具链 | Ubuntu、NDK r28c 28.2.13676358、API 29、Rust 1.100.0、Go 1.27.3、CGO |
+| 工具链 | Ubuntu、NDK r28c 28.2.13676358、API 29、Rust 1.100.0、Go 1.27.5、CGO |
 | 本地面板 | [Zashboard v3.30.0](https://github.com/Zephyruso/zashboard/releases/tag/v3.30.0)，打包前固定校验摘要 |
 
 [Android Root 补丁](patches/concord/0001-android-root.patch) 用 `CONCORD_ANDROID_ROOT=1` 选择独立程序路径。保留 `aarch64-linux-android`、Bionic 和原有 TPROXY 实现。Root TUN 优先打开 `/dev/tun`，仅在路径不存在时回退到 `/dev/net/tun`，通过 `TUNSETIFF` 创建独占的非持久设备。地址、MTU、转发和路由由模块脚本设置。补丁还提供仅本地的状态/登录通道与独立动态库校验，不更改代理协议、分流规则引擎或 tsnet 的入站转发算法。
@@ -96,7 +96,7 @@ mesh:
 
 ```bash
 git clone https://github.com/concord-net/concord.git concord
-git -C concord checkout fcd534e14290150415c52bff02509ad330499105
+git -C concord checkout 7305c410cbba7d09e75aef7f9e74c8cf85f375c3
 export TARGET=aarch64-linux-android RUSTUP_TOOLCHAIN=1.100.0 CGO_ENABLED=1
 export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
 rustup target add "$TARGET" --toolchain "$RUSTUP_TOOLCHAIN"

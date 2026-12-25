@@ -60,10 +60,10 @@ index 0000000..cec4521
 +    socket.write_all(&serde_json::to_vec(&result)?).await
 +}
 diff --git a/bins/desktop/src/standalone.rs b/bins/desktop/src/standalone.rs
-index c035027..8fd359e 100644
+index 863b723..52d819a 100644
 --- a/bins/desktop/src/standalone.rs
 +++ b/bins/desktop/src/standalone.rs
-@@ -31,6 +31,10 @@ The profile is copied to <directory>/config.yaml, which the core owns. SIGHUP re
+@@ -29,6 +29,10 @@ The profile is copied to <directory>/config.yaml, which the core owns. SIGHUP re
  
  const CONFIG_FILE: &str = "config.yaml";
  
@@ -74,8 +74,8 @@ index c035027..8fd359e 100644
  #[derive(Debug, PartialEq)]
  pub enum Command {
      Run(Options),
-@@ -175,6 +179,13 @@ async fn start(control: &Arc<Control>, options: &Options) -> Result<PathBuf, Str
-         .engine_start(Empty {})
+@@ -166,6 +170,13 @@ async fn start(control: &Arc<Control>, options: &Options) -> Result<PathBuf, Str
+         .engine_start(Default::default())
          .await
          .map_err(|err| err.to_string())?;
 +    #[cfg(target_os = "android")]
@@ -88,7 +88,7 @@ index c035027..8fd359e 100644
      Ok(home)
  }
  
-@@ -215,6 +226,9 @@ async fn load(control: &Control, options: &Options, home: &Path) -> Result<(), S
+@@ -205,6 +216,9 @@ async fn load(control: &Control, options: &Options, home: &Path) -> Result<(), S
                  }
              ) =>
          {
@@ -99,7 +99,7 @@ index c035027..8fd359e 100644
                  "[ERROR] {}: {err}; running the built-in default",
                  source.display()
 diff --git a/crates/config/src/keys.rs b/crates/config/src/keys.rs
-index 50a21ca..337bbce 100644
+index 9716870..dccbf24 100644
 --- a/crates/config/src/keys.rs
 +++ b/crates/config/src/keys.rs
 @@ -65,7 +65,14 @@ pub const TUN: Tiers = tiers(TUN_T0, TUN_T1, TUN_T2, TUN_INERT);
@@ -119,7 +119,7 @@ index 50a21ca..337bbce 100644
  pub const PROFILE: Tiers = tiers(
      &["store-fake-ip", "store-selected"],
 diff --git a/crates/config/src/mesh.rs b/crates/config/src/mesh.rs
-index 1df6ae4..514ed33 100644
+index ca0e7ee..fc5506e 100644
 --- a/crates/config/src/mesh.rs
 +++ b/crates/config/src/mesh.rs
 @@ -158,6 +158,9 @@ fn names_a_server(url: &str) -> bool {
@@ -133,13 +133,13 @@ index 1df6ae4..514ed33 100644
              hostname: f.string("hostname")?,
              auth_key: f.string("auth-key")?,
 diff --git a/crates/engine/src/ops.rs b/crates/engine/src/ops.rs
-index 99252a2..2f14ba7 100644
+index 3508c5d..25286b6 100644
 --- a/crates/engine/src/ops.rs
 +++ b/crates/engine/src/ops.rs
-@@ -153,6 +153,57 @@ async fn checked<T: Send + 'static>(
-         let (raw, composed) = profile_raw(&scope, &path, &bytes, staged)?;
-         let kept = keep(&raw);
-         let (profile, _) = apply::load(raw, &context).map_err(unloaded(staged && composed))?;
+@@ -177,6 +177,57 @@ async fn checked(
+     on_parse_stack(move || {
+         let bytes = read_yaml(&scope, &path)?;
+         let (profile, _) = apply::load(parse_raw(&bytes)?, &context)?;
 +        // This executable owns its profile. Check the profile's peer table before
 +        // stopping the last working service, including while the tailnet is off.
 +        if cfg!(target_os = "android") && option_env!("CONCORD_ANDROID_ROOT").is_some() {
@@ -191,14 +191,14 @@ index 99252a2..2f14ba7 100644
 +                    })?;
 +            }
 +        }
-         Ok((crate::views::warning_views(&profile), kept))
+         Ok((crate::views::warning_views(&profile), bytes))
      })
      .await?
 diff --git a/crates/mesh/src/slot_view.rs b/crates/mesh/src/slot_view.rs
-index 0422dae..3122c81 100644
+index 77528db..8df2345 100644
 --- a/crates/mesh/src/slot_view.rs
 +++ b/crates/mesh/src/slot_view.rs
-@@ -546,6 +546,17 @@ impl PublishedView {
+@@ -498,6 +498,17 @@ impl PublishedView {
      pub(crate) fn judge_name(&self, host: &str) -> NameVerdict {
          let direct = self.snapshot.claims.name(host);
          let remembered = under_any(host, &self.remembered_suffixes);
@@ -240,10 +240,10 @@ index c4d5e77..435726e 100644
              Sha256::digest(fs::read(&staged)?)
                  .iter()
 diff --git a/crates/tsnet/src/lib.rs b/crates/tsnet/src/lib.rs
-index 9536b5c..4cd4f52 100644
+index 2df06f4..e9d9f51 100644
 --- a/crates/tsnet/src/lib.rs
 +++ b/crates/tsnet/src/lib.rs
-@@ -137,6 +137,8 @@ const SPEC: concord_dylib::Spec = concord_dylib::Spec {
+@@ -132,6 +132,8 @@ const PINNED: Option<&str> = dylib::pin(option_env!("CONCORD_TSNET_SHA256"));
  
  /// Elevated, only paths beside the core remain, which on macOS its caller can still redirect.
  fn candidates(elevated: bool) -> Vec<PathBuf> {

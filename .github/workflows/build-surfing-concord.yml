@@ -35,13 +35,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: concord-net/concord
-          ref: fcd534e14290150415c52bff02509ad330499105
+          ref: 7305c410cbba7d09e75aef7f9e74c8cf85f375c3
           path: concord
           persist-credentials: false
       - name: Install Go from the tsnet module
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache-dependency-path: |
             concord/crates/tsnet/go/go.sum
             bridge/go.sum
@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/pair
-          key: android29-r28c-${{ matrix.target }}-fcd534e1-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
+          key: android29-r28c-${{ matrix.target }}-7305c410-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
       - name: Cross compile standalone Concord and tsnet
         if: steps.core.outputs.cache-hit != 'true'
         env:

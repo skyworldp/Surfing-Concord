@@ -8,7 +8,7 @@ source "$root/ci/android-env.sh"
 mkdir -p "$out"
 cd "$src"
 if [[ ${SC_DEVELOPMENT:-0} != 1 ]]; then
-  test "$(git rev-parse HEAD)" = fcd534e14290150415c52bff02509ad330499105
+  test "$(git rev-parse HEAD)" = 7305c410cbba7d09e75aef7f9e74c8cf85f375c3
   git diff --exit-code --quiet
   git apply --check "$root"/patches/concord/*.patch
   git apply "$root"/patches/concord/*.patch
