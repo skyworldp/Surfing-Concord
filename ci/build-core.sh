@@ -13,6 +13,7 @@ if [[ ${SC_DEVELOPMENT:-0} != 1 ]]; then
   git apply --check "$root"/patches/concord/*.patch
   git apply "$root"/patches/concord/*.patch
 fi
+python3 "$root/ci/check-android-tun.py" "$src"
 sha=a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
 if ! echo "$sha  assets/ca-certificates.crt" | sha256sum -c - --status; then
   curl --fail --location --retry 4 -o assets/ca-certificates.crt https://curl.se/ca/cacert-2026-09-25.pem

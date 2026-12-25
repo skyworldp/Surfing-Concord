@@ -114,6 +114,8 @@ adb shell "su -c 'cd /data/adb/box_bll/scripts && ./webui_api.sh restart && ./bo
 | IPv6 防泄漏 | 在双栈网络用普通应用和非 Root ADB shell 分别访问自有 IPv6 目标。设置 `ipv6="disable"` 后两者的 IPv6 外发都应失败，IPv4 应保持可用。需要 IMS 的接口先配置 `ipv6_disable_exclude`。回环和系统服务保留例外，Root 命令不能代表普通应用 |
 | 门控 | 概览暂停后，原 PID 不变，透明代理停用。恢复后再次运行 `check-fast`。WLAN 旁路与手动暂停应各自独立 |
 
+切换到 TUN 或 MIXED 后，在设备上确认接口确实由本次启动创建。再切回 TPROXY，确认接口和对应路由消失。单独看到核心已启动、配置校验成功或控制端可访问，都不足以证明 TUN 正常。遇到 `TUN was not created` 时检查 `run/ready.json`、`run/concord.log`、TUN 设备路径、SELinux 拒绝及系统中同名接口。不要绕过就绪检查。
+
 切换 IPv6 前后用同一接口比对 `disable_ipv6` 和 `accept_ra`。将 `wlan0` 换成测试接口。停服后应恢复原值，接口已被系统重建时应保留新接口的设置。网络重新分配地址可能需要一些时间。避免在仅有 IPv6 的上行网络中关闭 IPv6。
 
 ```sh

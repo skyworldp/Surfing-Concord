@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/pair
-          key: android29-r28c-${{ matrix.target }}-7305c410-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
+          key: android29-r28c-${{ matrix.target }}-7305c410-${{ hashFiles('patches/concord/*.patch','ci/build-core.sh','ci/android-env.sh','ci/collect.py','ci/check-elf.sh','ci/check-android-tun.py','concord/Cargo.lock','concord/crates/tsnet/go/go.sum') }}
       - name: Cross compile standalone Concord and tsnet
         if: steps.core.outputs.cache-hit != 'true'
         env:

@@ -98,6 +98,19 @@ index 863b723..52d819a 100644
              eprintln!(
                  "[ERROR] {}: {err}; running the built-in default",
                  source.display()
+diff --git a/crates/api/src/control/tun.rs b/crates/api/src/control/tun.rs
+index 946b2c7..563c41d 100644
+--- a/crates/api/src/control/tun.rs
++++ b/crates/api/src/control/tun.rs
+@@ -66,7 +66,7 @@ impl Control {
+ 
+     pub(super) async fn tun_stop(&self, _params: Empty) -> Result<Empty, ApiError> {
+         self.require_initialized()?;
+-        if self.engine.host().platform.host_owns_tun() {
++        if !self.engine.named_tun_supported() {
+             #[cfg(unix)]
+             {
+                 self.fds.clear();
 diff --git a/crates/config/src/keys.rs b/crates/config/src/keys.rs
 index 9716870..dccbf24 100644
 --- a/crates/config/src/keys.rs
@@ -132,6 +145,32 @@ index ca0e7ee..fc5506e 100644
          let mesh = TailscaleMesh {
              hostname: f.string("hostname")?,
              auth_key: f.string("auth-key")?,
+diff --git a/crates/engine/src/engine/reconcile.rs b/crates/engine/src/engine/reconcile.rs
+index 36d4529..a6d9fe3 100644
+--- a/crates/engine/src/engine/reconcile.rs
++++ b/crates/engine/src/engine/reconcile.rs
+@@ -160,7 +160,7 @@ impl Engine {
+         self.env.mesh.halt();
+         self.set_running(false);
+         state.listeners.stop().await;
+-        if !self.env.host.platform.host_owns_tun() {
++        if self.named_tun_supported() {
+             state.tun.close().await;
+         }
+         self.reset_resolver_connections();
+diff --git a/crates/engine/src/engine/tun.rs b/crates/engine/src/engine/tun.rs
+index c05917d..14e6c1e 100644
+--- a/crates/engine/src/engine/tun.rs
++++ b/crates/engine/src/engine/tun.rs
+@@ -174,7 +174,7 @@ impl Engine {
+     /// `listener.ReCreateTun`: a running device with the same settings is left alone,
+     /// and a start that failed is tried again by the next call.
+     pub(super) async fn reconcile_tun(&self, tun: &mut TunDevice, applied: &Applied) {
+-        if self.env.host.platform.host_owns_tun() {
++        if !self.named_tun_supported() {
+             return;
+         }
+         let ipv6 = applied.general.ipv6 && host_has_ipv6(&concord_platform::interface_addrs());
 diff --git a/crates/engine/src/ops.rs b/crates/engine/src/ops.rs
 index 3508c5d..25286b6 100644
 --- a/crates/engine/src/ops.rs
@@ -194,6 +233,25 @@ index 3508c5d..25286b6 100644
          Ok((crate::views::warning_views(&profile), bytes))
      })
      .await?
+diff --git a/crates/engine/src/tun.rs b/crates/engine/src/tun.rs
+index 73d2eb0..6e55ab0 100644
+--- a/crates/engine/src/tun.rs
++++ b/crates/engine/src/tun.rs
+@@ -340,6 +340,14 @@ impl Engine {
+     /// A host that owns the TUN hands the core a descriptor; otherwise the core opens a device
+     /// by name.
+     pub fn named_tun_supported(&self) -> bool {
++        // The standalone Root binary owns its TUN fd. Keep Android's platform
++        // identity and other host policies (in particular can_set_clock).
++        #[cfg(target_os = "android")]
++        if option_env!("CONCORD_ANDROID_ROOT").is_some()
++            && self.host().platform == concord_config::Platform::Android
++        {
++            return true;
++        }
+         !self.host().platform.host_owns_tun()
+     }
+ 
 diff --git a/crates/mesh/src/slot_view.rs b/crates/mesh/src/slot_view.rs
 index 77528db..8df2345 100644
 --- a/crates/mesh/src/slot_view.rs
