@@ -1704,6 +1704,13 @@ cleanup_failed_enable() {
   fi
 }
 
+# Surfing #340. Cool down failed rebuilds only. A second netd reset may
+# legitimately follow a successful repair within the same minute.
+reset_repair_state() {
+  echo 0 > "$state_dir/iptables.repair_cnt"
+  echo 0 > "$state_dir/iptables.repair_ts"
+}
+
 finish_enable() {
   local method="$1"
   write_method "$method"
@@ -1713,7 +1720,7 @@ finish_enable() {
     else
       rm -f "$iptables_gate_file" 2>/dev/null
     fi
-    echo 0 > "${state_dir}/iptables.repair_cnt"
+    reset_repair_state
     iptables_phase ready
     audit "ready method=${method} pid=$$"
     return 0
@@ -1776,7 +1783,7 @@ repair_needed() {
     else
       rm -f "$iptables_gate_file"
     fi
-    echo 0 > "$state_dir/iptables.repair_cnt"
+    reset_repair_state
     iptables_phase ready
     audit "repair-already-ready pid=$$"
     return 1
@@ -1801,6 +1808,34 @@ repair_needed() {
   echo $((count + 1)) > "$state_dir/iptables.repair_cnt"
   audit "repair-start pid=$$ count=$((count + 1)) stale=$stale"
   return 0
+}
+
+check_fast() {
+  local current_phase expected
+  current_phase=$(phase_value)
+  if [ "$current_phase" != ready ]; then
+    log Error "规则自检失败: phase=${current_phase:-unknown}"
+    return 1
+  fi
+  if gate_lists_ready; then
+    expected=$(cat "$iptables_gate_file" 2>/dev/null)
+    case "$expected" in
+      arm|disarm) ;;
+      *) log Error "规则自检失败: gate 状态文件缺失或无效"; return 1 ;;
+    esac
+    if ! gate_check "$expected"; then
+      log Error "规则自检失败: gate 状态异常 (expected=$expected)"
+      return 1
+    fi
+    # Pausing removes DNS, tether reply and ULA routes on purpose. The arm
+    # command validates the full active structure before resuming traffic.
+    [ "$expected" = disarm ] && return 0
+  fi
+  if ! sc_ula_check; then
+    log Error "规则自检失败: IPv6 虚拟网段策略路由缺失"
+    return 1
+  fi
+  check_rules "$(effective_method)"
 }
 
 if [ "${BOX_IPTABLES_LIB_ONLY:-0}" != "1" ]; then
@@ -2010,6 +2045,7 @@ case "$1" in
     if [ -e "$module_dir/disable" ] || ! probe_user_group; then iptables_unlock; exit 1; fi
     method=$(effective_method)
     if dns_reply_enable "$method" && sc_reply_enable "$method" && gate_set arm && sc_ula_enable && check_rules "$method"; then
+      reset_repair_state
       iptables_unlock
       exit 0
     fi
@@ -2071,16 +2107,7 @@ case "$1" in
     ;;
 
   check-fast)
-    [ "$(phase_value)" = "ready" ] || exit 1
-    if gate_lists_ready; then
-      expected=$(cat "$iptables_gate_file" 2>/dev/null)
-      [ -n "$expected" ] || exit 1
-      gate_check "$expected" || exit 1
-      # netd can reset hooks or policy routes without deleting the gate chains.
-      [ "$expected" = disarm ] && exit 0
-    fi
-    sc_ula_check || exit 1
-    check_rules "$(effective_method)"
+    check_fast
     exit $?
     ;;
 

@@ -99,6 +99,76 @@ with tempfile.TemporaryDirectory() as temp:
 print("PASS PM descriptor isolation, exact package match and unique UID rules")
 
 iptables = (scripts/"box.iptables").read_text()
+# Exercise the real recovery decisions with a private state directory. Only the
+# kernel-facing checks are stubbed. No iptables or network privileges are used.
+def shell_function(text, name):
+    start = text.index(name + "() {")
+    return text[start:text.index("\n}", start)+2] + "\n"
+
+recovery = "".join(shell_function(iptables, name) for name in (
+    "phase_value", "iptables_phase", "write_method", "effective_method",
+    "gate_lists_ready", "reset_repair_state", "finish_enable", "repair_needed", "check_fast"))
+with tempfile.TemporaryDirectory() as tmp:
+    setup = r'''
+state_dir=$1
+iptables_gate_file=$1/iptables.gate
+repair_limit=1
+ipv6=enable
+gate=arm
+good=1
+routes=1
+log() { echo "$2"; }
+audit() { echo "$*" >> "$state_dir/audit"; }
+gate_check() { [ "$1" = "$gate" ]; }
+can_repair() { [ "$gate" = arm ]; }
+sc_reply_enable() { return 0; }
+sc_ula_enable() { return 0; }
+sc_ula_check() { [ "$routes" = 1 ]; }
+check_rules() { [ "$good" = 1 ] && [ "$1" = TPROXY ]; }
+cleanup_failed_enable() { return 0; }
+date() { echo 1700000000; }
+'''
+    checks = r'''
+echo test > "$state_dir/iptables.gates.4"
+echo test > "$state_dir/iptables.gates.6"
+if check_fast; then exit 10; fi
+finish_enable TPROXY && check_fast || exit 11
+echo invalid > "$iptables_gate_file"
+if check_fast; then exit 12; fi
+echo arm > "$iptables_gate_file"
+gate=disarm
+if check_fast; then exit 13; fi
+echo disarm > "$iptables_gate_file"
+good=0; routes=0
+check_fast || exit 14
+if repair_needed; then exit 15; fi
+gate=arm; echo arm > "$iptables_gate_file"
+if check_fast; then exit 16; fi
+routes=1
+for attempt in 1 2; do
+    good=0
+    if check_fast; then exit 17; fi
+    repair_needed || exit 18
+    [ "$(cat "$state_dir/iptables.repair_cnt")" = 1 ] || exit 19
+    good=1
+    finish_enable TPROXY && check_fast || exit 20
+    [ "$(cat "$state_dir/iptables.repair_ts")" = 0 ] || exit 21
+done
+good=0
+repair_needed || exit 22
+if finish_enable TPROXY || repair_needed; then exit 23; fi
+grep -q repair-cooldown "$state_dir/audit" || exit 24
+good=1
+if repair_needed; then exit 25; fi
+[ "$(cat "$state_dir/iptables.repair_ts")" = 0 ] || exit 26
+[ "$(cat "$state_dir/iptables.repair_cnt")" = 0 ] || exit 27
+check_fast || exit 28
+'''
+    diagnostics = subprocess.check_output(["mksh", "-c", setup+recovery+checks, "check", tmp],
+                                          text=True, timeout=8)
+    for note in ["phase=unknown", "gate 状态文件缺失或无效", "expected=arm", "IPv6 虚拟网段"]:
+        assert note in diagnostics, diagnostics
+print("PASS active and paused checks, consecutive successful repairs, retained failure cooldown")
 # Test the DNS rule builders without privileges. A DNS redirect is useful only
 # if the reply matches the tuple expected by Android's connected UDP socket.
 reply = iptables[iptables.index("dns_reply_hook() {"):iptables.index("start_redirect() {")]
